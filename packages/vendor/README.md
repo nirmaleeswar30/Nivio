@@ -5,10 +5,19 @@ Each change is marked with a `Nivio` comment.
 
 | Plugin | Upstream version | Change |
 |---|---|---|
-| `device_screen_brightness` | 2.0.0 | Doesn't apply the Kotlin Gradle Plugin (KGP) or pin AGP 8.11 in `buildscript` |
+| `device_screen_brightness` (also used by `packages/nivio_desktop`) | 2.0.0 | Android: doesn't apply the Kotlin Gradle Plugin (KGP) or pin AGP 8.11 in `buildscript`. Linux: sets the backlight through systemd-logind when the sysfs file isn't writable (`linux/device_screen_brightness_plugin.cc`) |
 | `flutter_volume_controller` | 2.0.2 | Conditional `apply plugin: 'kotlin-android'` removed |
 | `workmanager_android` | 0.10.9 | Conditional `apply plugin: 'kotlin-android'` removed |
 | `media_kit_video` (used by `packages/nivio_desktop`) | 2.0.1 | Linux GPU video output on Flutter 3.38+ (`linux/video_output.cc`, `linux/texture_gl.cc`, `linux/include/media_kit_video/video_output.h`) |
+
+## device_screen_brightness: Linux backlight without root
+
+The Linux plugin writes `/sys/class/backlight/*/brightness`, which is owned by
+root on most distributions, so setting the brightness failed with a permission
+error. When that write is refused, the patch asks systemd-logind instead
+(`org.freedesktop.login1.Session.SetBrightness`), which lets the user of the
+active session set the backlight without root, as `brightnessctl` does. The
+call is asynchronous so drags and scrolling don't wait on D-Bus.
 
 ## media_kit_video: Linux GPU output
 

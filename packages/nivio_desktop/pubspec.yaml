@@ -78,6 +78,10 @@ dependency_overrides:
   # Linux GPU video output on Flutter 3.38+ (see packages/vendor/README.md).
   media_kit_video:
     path: ../vendor/media_kit_video
+  # Linux: system brightness through logind when the backlight file is
+  # root-only (see packages/vendor/README.md).
+  device_screen_brightness:
+    path: ../vendor/device_screen_brightness
   firebase_core:
     path: ../../packages/stubs/firebase_core
   firebase_auth:

@@ -6,6 +6,8 @@
 #include <string.h>
 #include <unistd.h>
 
+#include <gio/gio.h>
+
 #include <algorithm>
 #include <string>
 
@@ -99,6 +101,41 @@ BrightnessResult query(DeviceScreenBrightnessPlugin* self) {
           kOk};
 }
 
+// Nivio patch (packages/vendor/README.md): the sysfs brightness file is
+// root-only on most distributions, so a direct write fails with EACCES. The
+// unprivileged route, which brightnessctl also takes, is systemd-logind's
+// Session.SetBrightness for the caller's own (active) session. The call is
+// asynchronous so a drag or scroll doesn't wait on D-Bus for every step.
+void logind_set_brightness_done(GObject* source, GAsyncResult* result,
+                                gpointer) {
+  g_autoptr(GError) error = nullptr;
+  g_autoptr(GVariant) reply =
+      g_dbus_connection_call_finish(G_DBUS_CONNECTION(source), result, &error);
+  if (error) {
+    g_warning("device_screen_brightness: logind SetBrightness failed: %s",
+              error->message);
+  }
+}
+
+BrightnessResult write_brightness_logind(DeviceScreenBrightnessPlugin* self,
+                                         gint normalized, int maximum) {
+  static GDBusConnection* bus = nullptr;
+  if (!bus) bus = g_bus_get_sync(G_BUS_TYPE_SYSTEM, nullptr, nullptr);
+  if (!bus) return {0, kPermissionDenied};
+  g_autofree gchar* name = g_path_get_basename(self->backlight_path);
+  const guint32 native_value = static_cast<guint32>(
+      static_cast<long long>(normalized) * maximum / 100);
+  g_dbus_connection_call(
+      bus, "org.freedesktop.login1", "/org/freedesktop/login1/session/auto",
+      "org.freedesktop.login1.Session", "SetBrightness",
+      g_variant_new("(ssu)", "backlight", name, native_value), nullptr,
+      G_DBUS_CALL_FLAGS_NONE, 2000, nullptr, logind_set_brightness_done,
+      nullptr);
+  // The backlight changes once logind has handled the call; report the
+  // value that was asked for.
+  return {normalized, kOk};
+}
+
 BrightnessResult write_brightness(DeviceScreenBrightnessPlugin* self,
                                   gint normalized) {
   if (normalized < 0 || normalized > 100) return {0, kInvalidValue};
@@ -108,8 +145,10 @@ BrightnessResult write_brightness(DeviceScreenBrightnessPlugin* self,
   if (maximum <= 0) return {0, kNativeFailure};
   FILE* file = fopen((base + "/brightness").c_str(), "w");
   if (!file) {
-    return {0, errno == EACCES || errno == EPERM ? kPermissionDenied
-                                                 : kNativeFailure};
+    if (errno == EACCES || errno == EPERM || errno == EROFS) {
+      return write_brightness_logind(self, normalized, maximum);
+    }
+    return {0, kNativeFailure};
   }
   const int native_value =
       static_cast<int>(static_cast<long long>(normalized) * maximum / 100);

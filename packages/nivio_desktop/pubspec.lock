@@ -273,12 +273,11 @@ packages:
     source: hosted
     version: "0.8.1"
   device_screen_brightness:
-    dependency: transitive
+    dependency: "direct overridden"
     description:
-      name: device_screen_brightness
-      sha256: beb370714dc12c9ab8afa3ae32055a12c491c3a7f0c1350db54ffb89a6f8019c
-      url: "https://pub.dev"
-    source: hosted
+      path: "../vendor/device_screen_brightness"
+      relative: true
+    source: path
     version: "2.0.0"
   dio:
     dependency: transitive
