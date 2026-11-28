@@ -24,6 +24,16 @@ add_definitions(-DAPPLICATION_ID="${APPLICATION_ID}")
 target_link_libraries(${BINARY_NAME} PRIVATE flutter)
 target_link_libraries(${BINARY_NAME} PRIVATE PkgConfig::GTK)
 
+# libflutter_linux_gtk.so exports its own copy of the C++ unwinder (_Unwind_*).
+# Loaded ahead of libgcc_s, it takes over every library's unwinding, and
+# libmpv's LuaJIT then mixes it with libgcc's _Unwind_GetCFA, which Flutter
+# lacks: any Lua error, even a caught one in mpv's built-in scripts (e.g.
+# console.lua), crashes the app with SIGSEGV. Needing libgcc_s first keeps the
+# system unwinder in charge. The engine is built without C++ exceptions, so it
+# does not need its own. (Same fix as Inzx.)
+target_link_options(${BINARY_NAME} BEFORE PRIVATE
+  "LINKER:--push-state,--no-as-needed,-lgcc_s,--pop-state")
+
 target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_SOURCE_DIR}")
 
 # True HDR video on Wayland (hdr_video_host.cc): libmpv's render API, a 10-bit
