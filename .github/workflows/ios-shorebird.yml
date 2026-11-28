@@ -8,6 +8,10 @@ on:
         required: true
         type: string
         default: '1'
+      flutter_revision:
+        description: Optional Shorebird Flutter commit used by the other release platforms.
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -74,6 +78,7 @@ jobs:
         working-directory: packages/nivio_ios
         env:
           SHOREBIRD_TOKEN: ${{ secrets.SHOREBIRD_TOKEN }}
+          REQUESTED_FLUTTER_REVISION: ${{ inputs.flutter_revision }}
         run: |
           version=$(awk '/^version:/ { sub(/[+\r].*/, "", $2); print $2; exit }' pubspec.yaml)
           if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
@@ -82,21 +87,30 @@ jobs:
           fi
 
           release_version="$version+$BUILD_NUMBER"
-          flutter_revision=$(
-            shorebird api '/apps/{appId}/releases' --paginate -F per_page=100 |
-              python3 -c '
+          flutter_revision="$REQUESTED_FLUTTER_REVISION"
+          if [[ -z "$flutter_revision" ]]; then
+            flutter_revision=$(
+              shorebird api '/apps/{appId}/releases' --paginate -F per_page=100 |
+                python3 -c '
           import json
           import sys
 
-          releases = json.load(sys.stdin)["releases"]
+          for line in sys.stdin:
+              if line.lstrip().startswith("{"):
+                  response, _ = json.JSONDecoder().raw_decode(line.lstrip() + sys.stdin.read())
+                  break
+          else:
+              raise SystemExit("Shorebird did not return a JSON release list.")
+
           version = sys.argv[1]
           revision = next(
-              (release["flutter_revision"] for release in releases if release["version"] == version),
+              (release["flutter_revision"] for release in response["releases"] if release["version"] == version),
               "",
           )
           print(revision or "")
           ' "$release_version"
-          )
+            )
+          fi
 
           if [[ -z "$flutter_revision" ]]; then
             echo "No Shorebird release for $release_version. Using Shorebird's default Flutter."
