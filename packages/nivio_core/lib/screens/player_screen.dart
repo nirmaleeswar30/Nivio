@@ -617,18 +617,36 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     // A popped route is deactivated, then disposed at the end of the frame.
     // If that frame aborts (the debug semantics assertions), dispose() never
     // runs and a player that was NOT handed to the mini player keeps playing
-    // in the background. Silence it here; dispose() still releases it later.
+    // in the background, so it's silenced here; dispose() still releases it.
+    //
+    // But the player is also deactivated when it only moves in the tree and
+    // is activated again in the same frame: the route's page sits under a
+    // GlobalKey, and the page transition's wrappers (zoom/snapshot) come and
+    // go around it, e.g. when the route settles or the window is resized for
+    // fullscreen. Stopping then left a black player at 0:00 and a dead
+    // progress timer. So only a deactivation that lasts to the end of the
+    // frame counts.
     if (!_transferredToMiniPlayer) {
-      _progressTimer?.cancel();
-      _nextEpisodeTimer?.cancel();
-      try {
-        _player.stop();
-        appDebugLog('🧪 [CW_DEBUG] PlayerScreen#$_sid deactivate() stopped player=${_hash(_player)} (not handed to mini player)');
-      } catch (e) {
-        appDebugLog('🧪 [CW_DEBUG] PlayerScreen#$_sid deactivate() stop failed: $e');
-      }
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        // Re-activated (only moved), handed to the mini player, or already
+        // disposed (dispose() releases the player itself).
+        if (!mounted || !_isDeactivated || _transferredToMiniPlayer) return;
+        _silenceDeactivatedPlayer();
+      });
+      WidgetsBinding.instance.ensureVisualUpdate();
     }
     super.deactivate();
+  }
+
+  void _silenceDeactivatedPlayer() {
+    _progressTimer?.cancel();
+    _nextEpisodeTimer?.cancel();
+    try {
+      _player.stop();
+      appDebugLog('🧪 [CW_DEBUG] PlayerScreen#$_sid deactivated past the frame: stopped player=${_hash(_player)} (not handed to mini player)');
+    } catch (e) {
+      appDebugLog('🧪 [CW_DEBUG] PlayerScreen#$_sid deactivated past the frame: stop failed: $e');
+    }
   }
 
   @override
