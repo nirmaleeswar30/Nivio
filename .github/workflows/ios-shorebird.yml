@@ -82,8 +82,21 @@ jobs:
           fi
 
           release_version="$version+$BUILD_NUMBER"
-          flutter_revision=$(shorebird api '/apps/{appId}/releases' --paginate -F per_page=100 \
-            --jq ".releases[] | select(.version == \"$release_version\") | .flutter_revision")
+          flutter_revision=$(
+            shorebird api '/apps/{appId}/releases' --paginate -F per_page=100 |
+              python3 -c '
+          import json
+          import sys
+
+          releases = json.load(sys.stdin)["releases"]
+          version = sys.argv[1]
+          revision = next(
+              (release["flutter_revision"] for release in releases if release["version"] == version),
+              "",
+          )
+          print(revision or "")
+          ' "$release_version"
+          )
 
           if [[ -z "$flutter_revision" ]]; then
             echo "No Shorebird release for $release_version. Using Shorebird's default Flutter."
