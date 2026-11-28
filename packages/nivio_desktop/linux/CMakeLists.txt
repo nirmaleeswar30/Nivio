@@ -70,6 +70,60 @@ set_target_properties(${BINARY_NAME}
 )
 
 
+# FFmpegKit (HLS download muxing): use the "https" Linux bundle instead of the
+# plugin's default "full-gpl" one. full-gpl links codec libraries from the
+# Ubuntu 22.04 it was built on (libvpx.so.7, libx265.so.199, libshine,
+# libtheora, ...), which other distros don't have under those names, so
+# libffmpegkit.so failed to load and downloads failed (the Linux counterpart of
+# Windows falling back to a system ffmpeg). The https bundle needs only
+# libgnutls.so.30, libgmp.so.10, zlib and libc, and has everything downloads
+# use: hls demuxer, mp4/matroska muxers, aac/srt/mov_text encoders, https.
+# Setting FFMPEGKIT_LOCAL_DIR in the environment still overrides this.
+set(NIVIO_FFMPEGKIT_VARIANT "https")
+set(NIVIO_FFMPEGKIT_VERSION "8.1.3")
+set(NIVIO_FFMPEGKIT_SHA256
+  "854dc8e02e1e2dd992cea9f3104194894d1b3c2650aec6fd22985e27c1b42e26")
+if(NOT DEFINED ENV{FFMPEGKIT_LOCAL_DIR})
+  set(NIVIO_FFMPEGKIT_DIR
+    "${CMAKE_BINARY_DIR}/ffmpeg-kit-${NIVIO_FFMPEGKIT_VARIANT}-${NIVIO_FFMPEGKIT_VERSION}")
+  if(NOT EXISTS "${NIVIO_FFMPEGKIT_DIR}/ffmpeg-kit/lib/libffmpegkit.so")
+    set(tag "${NIVIO_FFMPEGKIT_VERSION}-${NIVIO_FFMPEGKIT_VARIANT}")
+    set(tar "ffmpeg-kit-linux-x86_64-${NIVIO_FFMPEGKIT_VARIANT}-${NIVIO_FFMPEGKIT_VERSION}.tar.gz")
+    set(tar_path "${CMAKE_BINARY_DIR}/${tar}")
+    message(STATUS "FFmpegKit: downloading the ${NIVIO_FFMPEGKIT_VARIANT} bundle")
+    # Retried: the GitHub asset host occasionally resets the TLS handshake.
+    foreach(attempt RANGE 1 3)
+      file(DOWNLOAD
+        "https://github.com/sk3llo/ffmpeg_kit_flutter/releases/download/${tag}/${tar}"
+        "${tar_path}"
+        EXPECTED_HASH SHA256=${NIVIO_FFMPEGKIT_SHA256}
+        STATUS status)
+      list(GET status 0 status_code)
+      if(status_code EQUAL 0)
+        break()
+      endif()
+      message(STATUS "FFmpegKit download attempt ${attempt} failed: ${status}")
+    endforeach()
+    if(NOT status_code EQUAL 0)
+      file(REMOVE "${tar_path}")
+      message(FATAL_ERROR "FFmpegKit download failed: ${status}")
+    endif()
+    file(REMOVE_RECURSE "${NIVIO_FFMPEGKIT_DIR}")
+    file(MAKE_DIRECTORY "${NIVIO_FFMPEGKIT_DIR}")
+    execute_process(
+      COMMAND ${CMAKE_COMMAND} -E tar xzf "${tar_path}"
+      WORKING_DIRECTORY "${NIVIO_FFMPEGKIT_DIR}"
+      RESULT_VARIABLE untar_result)
+    file(REMOVE "${tar_path}")
+    if(NOT untar_result EQUAL 0)
+      message(FATAL_ERROR "Failed to extract ${tar}")
+    endif()
+  endif()
+  # A cache entry, so the plugin's own set(... CACHE) doesn't replace it.
+  set(FFMPEGKIT_LOCAL_DIR "${NIVIO_FFMPEGKIT_DIR}/ffmpeg-kit" CACHE PATH
+    "FFmpegKit bundle used by ffmpeg_kit_flutter_new" FORCE)
+endif()
+
 # Generated plugin build rules, which manage building the plugins and adding
 # them to the application.
 include(flutter/generated_plugins.cmake)
