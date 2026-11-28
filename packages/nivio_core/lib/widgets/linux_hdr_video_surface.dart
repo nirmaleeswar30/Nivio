@@ -296,7 +296,7 @@ class _LinuxHdrVideoSurfaceState extends State<LinuxHdrVideoSurface> {
       // answers with a new texture ID, which its Video widget picks up.
       final configuration = widget.videoController.platform.isCompleted
           ? (await widget.videoController.platform.future).configuration
-          : const VideoControllerConfiguration(enableHardwareAcceleration: false);
+          : const VideoControllerConfiguration(enableHardwareAcceleration: true);
       await _mediaKitChannel.invokeMethod('VideoOutputManager.Create', {
         'handle': '$_handle',
         'configuration': {

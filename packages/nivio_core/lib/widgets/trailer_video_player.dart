@@ -61,7 +61,7 @@ class TrailerVideoPlayerState extends State<TrailerVideoPlayer> {
     _player,
     configuration: Platform.isIOS
         ? IosVideoOutput.controllerConfiguration
-        : VideoControllerConfiguration(enableHardwareAcceleration: !Platform.isLinux),
+        : const VideoControllerConfiguration(enableHardwareAcceleration: true),
   );
   final List<StreamSubscription<dynamic>> _subscriptions = [];
   Timer? _startTimer;

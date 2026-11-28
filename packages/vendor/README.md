@@ -1,14 +1,35 @@
 # Vendored plugins
 
-Patched copies of pub.dev plugins, used by `packages/nivio_mobile` through
-`dependency_overrides`. The only changes are in each plugin's
-`android/build.gradle`, and each change is marked with a `Nivio:` comment.
+Patched copies of pub.dev plugins, used through `dependency_overrides`.
+Each change is marked with a `Nivio` comment.
 
 | Plugin | Upstream version | Change |
 |---|---|---|
 | `device_screen_brightness` | 2.0.0 | Doesn't apply the Kotlin Gradle Plugin (KGP) or pin AGP 8.11 in `buildscript` |
 | `flutter_volume_controller` | 2.0.2 | Conditional `apply plugin: 'kotlin-android'` removed |
 | `workmanager_android` | 0.10.9 | Conditional `apply plugin: 'kotlin-android'` removed |
+| `media_kit_video` (used by `packages/nivio_desktop`) | 2.0.1 | Linux GPU video output on Flutter 3.38+ (`linux/video_output.cc`, `linux/texture_gl.cc`, `linux/include/media_kit_video/video_output.h`) |
+
+## media_kit_video: Linux GPU output
+
+Flutter 3.38+ (3.50 included) owns its EGL contexts and leaves none current on
+the platform thread, where media_kit creates its video output. 2.0.1 found no
+EGL display there, logged `EGL display or context is invalid.` and fell back to
+software rendering, which can't use zero-copy hardware decoding (`hwdec=vaapi`
+fell back to the CPU). The patch:
+
+- takes the EGL display from GDK's Wayland/X11 display with
+  `eglGetPlatformDisplayEXT` when none is current (EGL returns the same display
+  Flutter uses, so the shared EGLImages keep working) and picks an ES2 RGBA8
+  config itself;
+- releases media_kit's context after setup and teardown instead of
+  "restoring" a context that was never current, so the raster thread can make
+  it current;
+- clears GTK's own GL context (GLX on X11) around those calls, which otherwise
+  makes `eglMakeCurrent` fail with `EGL_BAD_ACCESS`.
+
+Upstream: media-kit issue #1404 and PR #1466 (open). Delete the copy once a
+media_kit_video release includes the fix.
 
 ## Why
 

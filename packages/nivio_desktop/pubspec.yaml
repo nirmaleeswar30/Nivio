@@ -75,6 +75,9 @@ flutter_launcher_icons:
     image_path: "../../assets/images/nivio.png"
 
 dependency_overrides:
+  # Linux GPU video output on Flutter 3.38+ (see packages/vendor/README.md).
+  media_kit_video:
+    path: ../vendor/media_kit_video
   firebase_core:
     path: ../../packages/stubs/firebase_core
   firebase_auth:

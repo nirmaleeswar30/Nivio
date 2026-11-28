@@ -767,7 +767,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
             // iOS: mpv draws into a native display layer (IosVideoOutput).
             ? IosVideoOutput.controllerConfiguration
             : VideoControllerConfiguration(
-                enableHardwareAcceleration: !Platform.isLinux,
+                // Linux too: the desktop app uses a patched media_kit_video
+                // (packages/vendor/media_kit_video) whose GPU output works
+                // with Flutter 3.38+; it falls back to software by itself.
+                enableHardwareAcceleration: true,
                 // Android ships mpvlibAndroid's mpv (see android/app/build.gradle.kts),
                 // whose libplacebo renderer tone-maps HDR far better and runs the
                 // hdr-toys shaders (see HdrToneMapping).
@@ -4895,12 +4898,16 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
         if (Platform.isAndroid) return 'mediacodec';
         if (Platform.isWindows) return 'd3d11va';
         if (Platform.isMacOS || Platform.isIOS) return 'videotoolbox';
-        return 'vaapi,nvdec';
+        // Linux: zero-copy vaapi/nvdec with media_kit's GPU output. The copy
+        // decoders follow so that if the GPU output can't start (software
+        // rendering takes no zero-copy frames) mpv still decodes on the GPU
+        // instead of falling back to software.
+        return 'vaapi,nvdec,vaapi-copy,vulkan-copy,nvdec-copy';
       case 'hw':
         if (Platform.isAndroid) return 'mediacodec-copy';
         if (Platform.isWindows) return 'd3d11va-copy';
         if (Platform.isMacOS || Platform.isIOS) return 'videotoolbox-copy';
-        return 'vaapi-copy,nvdec-copy';
+        return 'vaapi-copy,vulkan-copy,nvdec-copy';
       default:
         if (Platform.isAndroid) {
           return 'mediacodec,mediacodec-copy,no';
