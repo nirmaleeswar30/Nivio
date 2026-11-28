@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:nivio/core/theme.dart';
@@ -17,7 +18,15 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
   /// Google Sign-In is supported on Android
   bool get _supportsGoogleSignIn => true;
 
+  /// Desktop sign-in finishes in the system browser, not in the app.
+  bool get _isDesktop =>
+      !kIsWeb &&
+      (defaultTargetPlatform == TargetPlatform.linux ||
+          defaultTargetPlatform == TargetPlatform.windows ||
+          defaultTargetPlatform == TargetPlatform.macOS);
+
   Future<void> _signInWithGoogle() async {
+    _authLog('Sign in with Google tapped');
     if (!_supportsGoogleSignIn) return;
 
     setState(() => _isLoading = true);
@@ -25,13 +34,18 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
     try {
       final authService = ref.read(authServiceProvider);
       final watchlistService = ref.read(watchlistServiceProvider);
+      _authLog('Starting Google sign-in');
       final result = await authService.signInWithGoogle();
+      _authLog(result == null
+          ? 'Google sign-in returned no user (cancelled)'
+          : 'Signed in as ${result.user?.email}; syncing watchlist');
 
       if (result != null) {
         // Pull watchlist from cloud first (handles fresh installs / new devices)
         await watchlistService.downloadFromCloud();
         // Then push any local-only items to cloud
         await watchlistService.syncAllToCloud();
+        _authLog('Watchlist sync done');
 
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
@@ -42,7 +56,8 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
           );
         }
       }
-    } catch (e) {
+    } catch (e, st) {
+      _authLog('Google sign-in failed: $e\n$st');
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -129,11 +144,23 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
               const SizedBox(height: 64),
 
               // Sign In Buttons
-              if (_isLoading)
+              if (_isLoading) ...[
                 CircularProgressIndicator(
                   color: NivioTheme.accentColorOf(context),
-                )
-              else ...[
+                ),
+                if (_isDesktop) ...[
+                  const SizedBox(height: 24),
+                  const Padding(
+                    padding: EdgeInsets.symmetric(horizontal: 32.0),
+                    child: Text(
+                      'Continue signing in with Google in your browser.\n'
+                      'If no tab opened, check your browser window.',
+                      style: TextStyle(color: Colors.white70),
+                      textAlign: TextAlign.center,
+                    ),
+                  ),
+                ],
+              ] else ...[
                 // Google Sign In Button (only show on supported platforms)
                 if (_supportsGoogleSignIn) ...[
                   ElevatedButton.icon(
@@ -223,3 +250,6 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
     );
   }
 }
+
+/// Printed in release builds too, so sign-in problems show up in the terminal.
+void _authLog(String message) => debugPrint('[Auth] $message');

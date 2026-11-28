@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
@@ -174,12 +175,29 @@ class _PlayerGestureLayerState extends State<PlayerGestureLayer>
 
   void _onVerticalDragUpdate(DragUpdateDetails details, bool isLeftSide) {
     if (widget.isLocked || _ignoreCurrentDrag) return;
-    final delta = details.delta.dy;
     const sensitivity = 0.005;
+    _adjustLevel(isLeftSide, -details.delta.dy * sensitivity);
+  }
 
+  /// Mouse wheel / touchpad scroll: left half brightness, right half volume,
+  /// like the vertical drags. One wheel notch (about 53 logical pixels on
+  /// Linux, 100 elsewhere) is about 5%.
+  void _onPointerSignal(PointerSignalEvent event, bool isLeftSide) {
+    if (widget.isLocked || event is! PointerScrollEvent) return;
+    final dy = event.scrollDelta.dy;
+    if (dy == 0) return;
+    GestureBinding.instance.pointerSignalResolver.register(event, (_) {
+      final step = (dy.abs() * 0.001).clamp(0.01, 0.1);
+      _adjustLevel(isLeftSide, dy < 0 ? step : -step);
+      _scheduleIndicatorHide();
+    });
+  }
+
+  /// Changes brightness (left) or volume (right) by [change] (up is positive).
+  void _adjustLevel(bool isLeftSide, double change) {
     setState(() {
       if (isLeftSide) {
-        _brightness = (_brightness - (delta * sensitivity)).clamp(0.0, 1.0);
+        _brightness = (_brightness + change).clamp(0.0, 1.0);
         _showBrightnessIndicator = true;
         _showVolumeIndicator = false;
         if (!_useLocalOverlayFallback) {
@@ -189,14 +207,18 @@ class _PlayerGestureLayerState extends State<PlayerGestureLayer>
             _systemBrightnessSaved = true;
             unawaited(AppPlatform.rememberSystemBrightness());
           }
-          try {
-            DeviceScreenBrightness.setBrightness((_brightness * 100).round(), mode: BrightnessMode.app);
-          } catch (_) {
-            _useLocalOverlayFallback = true;
-          }
+          // The call is asynchronous: a failure (e.g. no backlight, or the
+          // system refused) arrives later, not in a try/catch around it.
+          unawaited(
+            DeviceScreenBrightness.setBrightness((_brightness * 100).round(), mode: BrightnessMode.app)
+                .then<void>((_) {}, onError: (Object e) {
+              debugPrint('Setting brightness failed, using the dimming overlay: $e');
+              if (mounted) setState(() => _useLocalOverlayFallback = true);
+            }),
+          );
         }
       } else {
-        _volume = (_volume - (delta * sensitivity)).clamp(0.0, 2.0);
+        _volume = (_volume + change).clamp(0.0, 2.0);
         _showVolumeIndicator = true;
         _showBrightnessIndicator = false;
         if (_volume <= 1.0) {
@@ -212,6 +234,10 @@ class _PlayerGestureLayerState extends State<PlayerGestureLayer>
 
   void _onVerticalDragEnd(DragEndDetails details) {
     if (widget.isLocked) return;
+    _scheduleIndicatorHide();
+  }
+
+  void _scheduleIndicatorHide() {
     _hideIndicatorTimer?.cancel();
     _hideIndicatorTimer = Timer(const Duration(milliseconds: 800), () {
       if (mounted) {
@@ -425,23 +451,29 @@ class _PlayerGestureLayerState extends State<PlayerGestureLayer>
           child: Row(
             children: [
               Expanded(
-                child: GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTap: () => _handleTap(false),
-                  onLongPress: _handleLongPress,
-                  onVerticalDragStart: widget.isLocked ? null : _onVerticalDragStart,
-                  onVerticalDragUpdate: widget.isLocked ? null : (d) => _onVerticalDragUpdate(d, true),
-                  onVerticalDragEnd: widget.isLocked ? null : _onVerticalDragEnd,
+                child: Listener(
+                  onPointerSignal: (e) => _onPointerSignal(e, true),
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () => _handleTap(false),
+                    onLongPress: _handleLongPress,
+                    onVerticalDragStart: widget.isLocked ? null : _onVerticalDragStart,
+                    onVerticalDragUpdate: widget.isLocked ? null : (d) => _onVerticalDragUpdate(d, true),
+                    onVerticalDragEnd: widget.isLocked ? null : _onVerticalDragEnd,
+                  ),
                 ),
               ),
               Expanded(
-                child: GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTap: () => _handleTap(true),
-                  onLongPress: _handleLongPress,
-                  onVerticalDragStart: widget.isLocked ? null : _onVerticalDragStart,
-                  onVerticalDragUpdate: widget.isLocked ? null : (d) => _onVerticalDragUpdate(d, false),
-                  onVerticalDragEnd: widget.isLocked ? null : _onVerticalDragEnd,
+                child: Listener(
+                  onPointerSignal: (e) => _onPointerSignal(e, false),
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () => _handleTap(true),
+                    onLongPress: _handleLongPress,
+                    onVerticalDragStart: widget.isLocked ? null : _onVerticalDragStart,
+                    onVerticalDragUpdate: widget.isLocked ? null : (d) => _onVerticalDragUpdate(d, false),
+                    onVerticalDragEnd: widget.isLocked ? null : _onVerticalDragEnd,
+                  ),
                 ),
               ),
             ],

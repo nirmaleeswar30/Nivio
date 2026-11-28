@@ -17,6 +17,7 @@ class HlsProxyService {
   http.Client? _cronetClient;
   bool _resumeHooked = false;
   final _redirects = <String, Uri Function()>{};
+  final _playlists = <String, String>{};
   final _random = Random.secure();
 
   /// Issues a fresh upstream URL on each player request, including seeks.
@@ -27,6 +28,19 @@ class HlsProxyService {
     if (_redirects.length >= 256) _redirects.remove(_redirects.keys.first);
     _redirects[id] = destination;
     return 'http://127.0.0.1:${server.port}/media-redirect/$id';
+  }
+
+  /// Serves [text] as an HLS playlist from memory and returns its local URL,
+  /// e.g. a master playlist trimmed to the renditions to open first.
+  String? registerPlaylist(String text) {
+    final server = _server;
+    if (server == null) return null;
+    final id = base64Url
+        .encode(List.generate(18, (_) => _random.nextInt(256)))
+        .replaceAll('=', '');
+    if (_playlists.length >= 64) _playlists.remove(_playlists.keys.first);
+    _playlists[id] = text;
+    return 'http://127.0.0.1:${server.port}/playlist/$id.m3u8';
   }
 
   Future<void> start() async {
@@ -83,6 +97,7 @@ class HlsProxyService {
     _cronetClient?.close();
     _cronetClient = null;
     _redirects.clear();
+    _playlists.clear();
     appDebugLog('🛑 HlsProxyService stopped');
   }
 
@@ -128,6 +143,25 @@ class HlsProxyService {
   }
 
   Future<void> _handleRequest(HttpRequest request) async {
+    if (request.uri.path.startsWith('/playlist/')) {
+      final name = request.uri.pathSegments.last;
+      final text = _playlists[name.endsWith('.m3u8')
+          ? name.substring(0, name.length - '.m3u8'.length)
+          : name];
+      final response = request.response;
+      if (text == null) {
+        response.statusCode = HttpStatus.notFound;
+      } else {
+        final bytes = utf8.encode(text);
+        response.headers
+          ..set(HttpHeaders.contentTypeHeader, 'application/vnd.apple.mpegurl')
+          ..set(HttpHeaders.cacheControlHeader, 'no-store')
+          ..set(HttpHeaders.contentLengthHeader, bytes.length.toString());
+        if (request.method != 'HEAD') response.add(bytes);
+      }
+      await response.close();
+      return;
+    }
     if (request.uri.path.startsWith('/media-redirect/')) {
       final destination = _redirects[request.uri.pathSegments.last];
       final response = request.response;
