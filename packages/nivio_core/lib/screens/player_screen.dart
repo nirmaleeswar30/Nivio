@@ -129,12 +129,30 @@ class PlayerScreen extends ConsumerStatefulWidget {
   ConsumerState<PlayerScreen> createState() => _PlayerScreenState();
 }
 
-/// One rendition listed in an HLS master playlist.
-typedef _HlsVariant = ({String url, int height, int bandwidth});
+/// One rendition listed in an HLS master playlist. [info] is its
+/// #EXT-X-STREAM-INF line; [audioGroup] its AUDIO="…" group, if any.
+typedef _HlsVariant = ({
+  String url,
+  int height,
+  int bandwidth,
+  String info,
+  String? audioGroup,
+});
+
+/// A separate audio rendition (#EXT-X-MEDIA:TYPE=AUDIO) of an HLS master.
+typedef _HlsAudio = ({
+  String url,
+  String group,
+  String? language,
+  String name,
+  bool isDefault,
+});
+
 typedef _StreamProbe = ({
   bool ok,
   int? status,
   List<_HlsVariant>? variants,
+  List<_HlsAudio> hlsAudio,
   List<int> videoHeights,
   List<String> audioTracks,
 });
@@ -2114,6 +2132,11 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       String? playbackVariantUrl;
       _hlsVariants = const [];
       _hlsVariantUrl = null;
+      _hlsAudio = const [];
+      _hlsPlaybackUrl = null;
+      _hlsAudioExtras = const [];
+      _hlsAudioSub?.cancel();
+      _hlsAudioSub = null;
       if (result.url.startsWith('http') && !isTorrentStream) {
         if (mounted) setState(() => _loadingMessage = 'Verifying stream connection...');
 
@@ -2175,8 +2198,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
               final chosen = presetVariant ?? _pickVariant(
                 variants, matchedHeight == null ? preferredQuality : '${matchedHeight}p',
               );
-              playbackVariantUrl = chosen.url;
-              if (variants.length > 1) {
+              _hlsAudio = res.hlsAudio;
+              playbackVariantUrl = _hlsPlayableUrl(chosen);
+              if (variants.length > 1 || _hlsPlaybackUrl != null) {
                 _hlsVariants = variants;
                 _hlsVariantUrl = chosen.url;
               }
@@ -2363,6 +2387,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
         startup: startup,
       );
       mediaOpened = true;
+      _scheduleDeferredHlsAudio();
       appDebugLog(
         '🧪 [CW_DEBUG] PlayerScreen#$_sid _player.open returned — mounted=$mounted '
         'deactivated=$_isDeactivated',
@@ -2949,12 +2974,14 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
               if (stream != null) {
                 await _openPlaybackMedia(
                   Media(
-                    // The HLS variant that was playing, if one was opened directly.
-                    _hlsVariantUrl ?? stream.url,
+                    // The HLS variant (or trimmed master) that was playing,
+                    // if one was opened directly.
+                    _hlsPlaybackUrl ?? _hlsVariantUrl ?? stream.url,
                     httpHeaders: stream.headers,
                   ),
                   startup: startup?.waitingForPlayback == true ? startup : null,
                 );
+                _scheduleDeferredHlsAudio();
                 if (pos > Duration.zero) {
                   await _player.seek(pos);
                 }
@@ -4520,13 +4547,14 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       if (status >= 400) {
         appDebugLog('⚠️ Source "${cand.quality}" returned $status');
         return (
-          ok: false, status: status, variants: null, videoHeights: const <int>[],
-          audioTracks: const <String>[],
+          ok: false, status: status, variants: null, hlsAudio: const <_HlsAudio>[],
+          videoHeights: const <int>[], audioTracks: const <String>[],
         );
       }
       appDebugLog('✅ Stream pre-verification passed (${cand.quality}) with status: $status');
 
       List<_HlsVariant>? variants;
+      List<_HlsAudio> hlsAudio = const [];
       List<int> videoHeights = const [];
       List<String> audioTracks = const [];
       try {
@@ -4542,6 +4570,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
           videoHeights = M3u8Parser.videoHeights(manifest);
           if (readAudioTracks) audioTracks = M3u8Parser.audioLanguages(manifest);
           variants = _masterVariants(manifest, cand.url);
+          if (variants != null) hlsAudio = _masterAudio(manifest, cand.url);
         } else if (readMp4Tracks) {
           final movie = await _readMp4Movie(
             client,
@@ -4565,13 +4594,14 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
           ok: false,
           status: failure.status,
           variants: null,
+          hlsAudio: const <_HlsAudio>[],
           videoHeights: const <int>[],
           audioTracks: const <String>[],
         );
       } catch (_) {}
       return (
-        ok: true, status: status, variants: variants, videoHeights: videoHeights,
-        audioTracks: audioTracks,
+        ok: true, status: status, variants: variants, hlsAudio: hlsAudio,
+        videoHeights: videoHeights, audioTracks: audioTracks,
       );
     } catch (e) {
       appDebugLog('⚠️ Source "${cand.quality}" error: $e');
@@ -4639,10 +4669,22 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   }
 
   /// Variants of an HLS master playlist, or null when the playlist isn't a
-  /// master or has separate audio/subtitle renditions (those need the master).
+  /// master or has renditions other than audio (subtitles, …), which still
+  /// need the whole master. Separate audio renditions are handled: see
+  /// [_masterAudio] and [_hlsPlayableUrl].
   static List<_HlsVariant>? _masterVariants(String text, String masterUrl) {
-    if (text.contains('#EXTINF') || text.contains('#EXT-X-MEDIA:') || text.contains('#EXT-X-SESSION-KEY')) {
+    if (text.contains('#EXTINF') || text.contains('#EXT-X-SESSION-KEY')) {
       return null;
+    }
+    for (final line in const LineSplitter().convert(text)) {
+      if (!line.trim().startsWith('#EXT-X-MEDIA:')) continue;
+      // Linux only: the trimmed master (see _hlsPlayableUrl). There FFmpeg
+      // took 25–40 s to load every rendition before the first frame, long
+      // enough for the 15 s watchdog to give up; other platforms open the
+      // whole master as before.
+      if (!Platform.isLinux || _hlsAttribute(line, 'TYPE') != 'AUDIO') {
+        return null;
+      }
     }
     final lines = const LineSplitter().convert(text).map((l) => l.trim()).toList();
     final base = Uri.parse(masterUrl);
@@ -4658,12 +4700,167 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       if (uri == null) continue;
       final height = int.tryParse(RegExp(r'RESOLUTION=\d+x(\d+)').firstMatch(lines[i])?.group(1) ?? '') ?? 0;
       final bandwidth = int.tryParse(RegExp(r'[^-]BANDWIDTH=(\d+)').firstMatch(' ${lines[i]}')?.group(1) ?? '') ?? 0;
-      variants.add((url: base.resolve(uri).toString(), height: height, bandwidth: bandwidth));
+      variants.add((
+        url: base.resolve(uri).toString(),
+        height: height,
+        bandwidth: bandwidth,
+        info: lines[i],
+        audioGroup: _hlsAttribute(lines[i], 'AUDIO'),
+      ));
     }
     if (variants.isEmpty) return null;
     // Highest quality first.
     variants.sort((a, b) => b.height != a.height ? b.height.compareTo(a.height) : b.bandwidth.compareTo(a.bandwidth));
     return variants;
+  }
+
+  /// An attribute of an HLS tag line, without quotes (e.g. TYPE, AUDIO).
+  static String? _hlsAttribute(String line, String name) {
+    final match = RegExp('(?:^|[:,])$name=("([^"]*)"|[^,]*)').firstMatch(line);
+    if (match == null) return null;
+    return match.group(2) ?? match.group(1);
+  }
+
+  /// The separate audio renditions of an HLS master (those with a URI; audio
+  /// muxed into the variants has none and needs nothing extra).
+  static List<_HlsAudio> _masterAudio(String text, String masterUrl) {
+    final base = Uri.parse(masterUrl);
+    return [
+      for (final raw in const LineSplitter().convert(text))
+        if (raw.trim() case final line
+            when line.startsWith('#EXT-X-MEDIA:') &&
+                _hlsAttribute(line, 'TYPE') == 'AUDIO')
+          if ((_hlsAttribute(line, 'URI'), _hlsAttribute(line, 'GROUP-ID'))
+              case (final String uri, final String group))
+            (
+              url: base.resolve(uri).toString(),
+              group: group,
+              language: _hlsAttribute(line, 'LANGUAGE'),
+              name: _hlsAttribute(line, 'NAME') ??
+                  _hlsAttribute(line, 'LANGUAGE') ??
+                  'Audio',
+              isDefault: _hlsAttribute(line, 'DEFAULT') == 'YES',
+            ),
+    ];
+  }
+
+  /// The audio rendition to open first: [language] (the track playing before a
+  /// quality switch) or the preferred audio language, else the master's
+  /// default, else the first.
+  _HlsAudio _pickHlsAudio(List<_HlsAudio> renditions, String? language) {
+    final tags = [
+      if (language != null && language.isNotEmpty) language.toLowerCase(),
+      ...StreamSelection.mpvLanguageTags(_preferredAudioTrackLanguage())
+          .toLowerCase()
+          .split(',')
+          .where((tag) => tag.isNotEmpty),
+    ];
+    for (final tag in tags) {
+      for (final audio in renditions) {
+        if (audio.language?.toLowerCase() == tag ||
+            audio.name.toLowerCase().contains(tag)) {
+          return audio;
+        }
+      }
+    }
+    return renditions.where((a) => a.isDefault).firstOrNull ?? renditions.first;
+  }
+
+  /// What to open for [variant]. A master whose audio is in separate
+  /// renditions makes FFmpeg load every audio and video playlist before the
+  /// first frame (NetMirror: 4 languages + 3 qualities, each thousands of
+  /// lines, 40–50 s on a slow CDN). So the local proxy serves a trimmed master
+  /// with just [variant] and one audio rendition, and the other languages are
+  /// added once playback has started (see [_scheduleDeferredHlsAudio]); other
+  /// qualities stay on the Quality page. Returns null if the master can't be
+  /// trimmed (open the master itself then), or the variant URL when its audio
+  /// is muxed in.
+  String? _hlsPlayableUrl(_HlsVariant variant, {String? audioLanguage}) {
+    final group = variant.audioGroup;
+    final renditions = [
+      for (final audio in _hlsAudio)
+        if (audio.group == group) audio,
+    ];
+    if (group == null || renditions.isEmpty) {
+      _hlsPlaybackUrl = null;
+      _hlsAudioExtras = const [];
+      return variant.url;
+    }
+    final chosen = _pickHlsAudio(renditions, audioLanguage);
+    final language = chosen.language;
+    final master = [
+      '#EXTM3U',
+      '#EXT-X-VERSION:3',
+      '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="${chosen.group}",'
+          '${language != null ? 'LANGUAGE="$language",' : ''}'
+          'NAME="${chosen.name}",DEFAULT=YES,AUTOSELECT=YES,URI="${chosen.url}"',
+      variant.info,
+      variant.url,
+    ].join('\n');
+    final url = HlsProxyService.instance.registerPlaylist(master);
+    if (url == null) {
+      _hlsPlaybackUrl = null;
+      _hlsAudioExtras = const [];
+      return null;
+    }
+    _hlsPlaybackUrl = url;
+    _hlsAudioExtras = [
+      for (final audio in renditions)
+        if (audio.url != chosen.url) audio,
+    ];
+    appDebugLog(
+      '⚡ [FLOW] HLS master with ${renditions.length} audio renditions — opening '
+      '${_variantLabel(variant)} + "${chosen.name}" first; '
+      '${_hlsAudioExtras.length} more audio track(s) load after playback starts',
+    );
+    return url;
+  }
+
+  /// Adds the audio renditions left out of the trimmed master once the stream
+  /// is really playing (the position has moved on by a second), so the audio
+  /// menu still offers every language.
+  void _scheduleDeferredHlsAudio() {
+    _hlsAudioSub?.cancel();
+    _hlsAudioSub = null;
+    final target = _hlsPlaybackUrl;
+    final extras = _hlsAudioExtras;
+    if (target == null || extras.isEmpty) return;
+    Duration? firstPlaying;
+    _hlsAudioSub = _player.stream.position.listen((position) {
+      final state = _player.state;
+      if (!state.playing || state.buffering || state.duration <= Duration.zero) {
+        return;
+      }
+      firstPlaying ??= position;
+      if (position - firstPlaying! < const Duration(seconds: 1)) return;
+      _hlsAudioSub?.cancel();
+      _hlsAudioSub = null;
+      if (!mounted || target != _hlsPlaybackUrl) return;
+      unawaited(_addDeferredHlsAudio(extras));
+    });
+  }
+
+  Future<void> _addDeferredHlsAudio(List<_HlsAudio> extras) async {
+    final platform = _player.platform;
+    if (platform is! NativePlayer) return;
+    for (final audio in extras) {
+      try {
+        // "async": mpv loads the playlist on another thread; a plain
+        // audio-add blocks its core, freezing playback while each rendition's
+        // playlist downloads. "auto": add the track without switching to it.
+        await platform.command([
+          'async',
+          'audio-add',
+          audio.url,
+          'auto',
+          audio.name,
+          audio.language ?? '',
+        ]);
+      } catch (e) {
+        appDebugLog('⚠️ Adding audio track "${audio.name}" failed: $e');
+      }
+    }
+    appDebugLog('🎧 Added ${extras.length} more audio track(s) after playback started');
   }
 
   /// The variant to open: the one matching [preferredQuality] (e.g. "720p")
@@ -4688,21 +4885,39 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   // Quality page lists these and switching reopens at the same position.
   List<_HlsVariant> _hlsVariants = const [];
   String? _hlsVariantUrl;
+  // Separate audio renditions of the opened master, the trimmed master being
+  // played (see _hlsPlayableUrl), and the renditions still to add to it.
+  List<_HlsAudio> _hlsAudio = const [];
+  String? _hlsPlaybackUrl;
+  List<_HlsAudio> _hlsAudioExtras = const [];
+  StreamSubscription<Duration>? _hlsAudioSub;
 
   Future<void> _switchHlsVariant(String url) async {
     if (url == _hlsVariantUrl) return;
     final position = _player.state.position;
     _hlsVariantUrl = url;
-    final label = _hlsVariants.where((v) => v.url == url).map(_variantLabel).firstOrNull;
+    final variant = _hlsVariants.where((v) => v.url == url).firstOrNull;
+    final label = variant == null ? null : _variantLabel(variant);
     appDebugLog('🎚️ Switching HLS variant to $label at $position');
+    // Separate audio renditions: a trimmed master for the new quality that
+    // keeps the language being listened to (falls back to the master).
+    final playable = variant == null || _hlsAudio.isEmpty
+        ? url
+        : _hlsPlayableUrl(
+              variant,
+              audioLanguage: _player.state.track.audio.language,
+            ) ??
+            _streamResult?.url ??
+            url;
     await _player.open(
       Media(
-        url,
+        playable,
         httpHeaders: _buildPlaybackHeaders(_streamResult?.headers ?? const {}),
         start: position > Duration.zero ? position : null,
       ),
       play: true,
     );
+    _scheduleDeferredHlsAudio();
     if (label != null) await _updateLocalHistoryPreference(resolution: label);
   }
 
@@ -5455,6 +5670,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
 
   @override
   void dispose() {
+    _hlsAudioSub?.cancel();
     _streamDiscovery?.dispose();
     final zombieMs = _deactivatedAt == null
         ? 'n/a'
