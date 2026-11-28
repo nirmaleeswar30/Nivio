@@ -3,6 +3,7 @@ library google_sign_in;
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:http/http.dart' as http;
 import 'package:url_launcher/url_launcher.dart';
 import 'package:flutter_dotenv/flutter_dotenv.dart';
@@ -21,8 +22,12 @@ class GoogleSignIn {
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     final port = server.port;
 
+    _log('Loopback server listening on 127.0.0.1:$port');
+
     final clientId = dotenv.env['DESKTOP_GOOGLE_CLIENT_ID'];
     if (clientId == null || clientId.isEmpty) {
+      await server.close(force: true);
+      _log('DESKTOP_GOOGLE_CLIENT_ID is missing from .env');
       throw GoogleSignInException(
         code: 'missing-client-id',
         message: 'DESKTOP_GOOGLE_CLIENT_ID is missing from your .env file. '
@@ -45,17 +50,52 @@ class GoogleSignIn {
     // this loopback server, so the sign-in page has to open in-app
     // (SFSafariViewController, which Google allows for OAuth) for Nivio to
     // still be running when Google redirects back.
-    await launchUrl(
-      Uri.parse(authUrl),
-      mode: Platform.isIOS ? LaunchMode.inAppBrowserView : LaunchMode.externalApplication,
-    );
+    _log('Opening sign-in page in the browser: $authUrl');
+    bool launched;
+    try {
+      launched = await launchUrl(
+        Uri.parse(authUrl),
+        mode: Platform.isIOS ? LaunchMode.inAppBrowserView : LaunchMode.externalApplication,
+      );
+    } catch (e) {
+      _log('launchUrl threw: $e');
+      launched = false;
+    }
+    if (!launched) {
+      // url_launcher reports most failures by returning false rather than
+      // throwing; without this the app would wait silently for 5 minutes.
+      await server.close(force: true);
+      throw GoogleSignInException(
+        code: 'browser-launch-failed',
+        message: 'Could not open a web browser for Google sign-in. '
+            'Check that a default browser is set (xdg-settings get '
+            'default-web-browser on Linux).',
+      );
+    }
+    _log('Browser opened; waiting for Google to redirect back (5 min timeout)...');
 
     // Wait for redirect request. iOS: the user can close the sheet without
     // finishing, which nothing reports, so don't wait forever.
+    // Skip stray requests (e.g. /favicon.ico) that carry neither a code nor
+    // an error, so they can't end the sign-in early.
     final HttpRequest request;
     try {
-      request = await server.first.timeout(const Duration(minutes: 5));
+      request = await server
+          .where((r) {
+            final q = r.uri.queryParameters;
+            final isCallback = q.containsKey('code') || q.containsKey('error');
+            if (!isCallback) {
+              _log('Ignoring non-callback request: ${r.uri.path}');
+              r.response
+                ..statusCode = HttpStatus.notFound
+                ..close();
+            }
+            return isCallback;
+          })
+          .first
+          .timeout(const Duration(minutes: 5));
     } on TimeoutException {
+      _log('Timed out waiting for the browser redirect');
       await server.close(force: true);
       if (Platform.isIOS) await _closeInAppBrowser();
       throw GoogleSignInException(
@@ -64,6 +104,10 @@ class GoogleSignIn {
       );
     }
     final code = request.uri.queryParameters['code'];
+    final oauthError = request.uri.queryParameters['error'];
+    _log(code != null
+        ? 'Received authorization code'
+        : 'Google returned error: $oauthError');
 
     // Send visual confirmation to browser
     request.response.statusCode = 200;
@@ -93,8 +137,10 @@ class GoogleSignIn {
 
     if (code == null) {
       throw GoogleSignInException(
-        code: GoogleSignInExceptionCode.canceled,
-        message: 'OAuth authorization code was not returned.',
+        code: oauthError == null || oauthError == 'access_denied'
+            ? GoogleSignInExceptionCode.canceled
+            : 'oauth-error',
+        message: 'Google sign-in failed: ${oauthError ?? 'no authorization code returned'}.',
       );
     }
 
@@ -117,7 +163,9 @@ class GoogleSignIn {
       body: body,
     );
 
+    _log('Token exchange: HTTP ${response.statusCode}');
     if (response.statusCode != 200) {
+      _log('Token exchange failed: ${response.body}');
       throw GoogleSignInException(
         code: 'token-exchange-failed',
         message: 'Failed to exchange OAuth code: ${response.body}',
@@ -142,6 +190,7 @@ class GoogleSignIn {
     );
 
     _currentUser = account;
+    _log('Signed in as $email');
     return account;
   }
 
@@ -182,6 +231,10 @@ class GoogleSignInException implements Exception {
 class GoogleSignInExceptionCode {
   static const String canceled = 'canceled';
 }
+
+/// Printed in release builds too (unlike nivio's appDebugLog), so a desktop
+/// sign-in can be diagnosed from the terminal the app was launched from.
+void _log(String message) => debugPrint('[GoogleSignIn] $message');
 
 Future<void> _closeInAppBrowser() async {
   try {
