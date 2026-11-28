@@ -958,7 +958,7 @@ packages:
       path: "../nivio_core"
       relative: true
     source: path
-    version: "2.2.8"
+    version: "2.2.9"
   nivio_curl:
     dependency: "direct main"
     description:
