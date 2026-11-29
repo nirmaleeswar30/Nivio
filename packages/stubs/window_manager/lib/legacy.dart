@@ -45,6 +45,7 @@ class WindowManager {
   }
 
   Future<void> show({bool inactive = false}) async {}
+  Future<void> hide() async {}
   Future<void> focus() async {}
   Future<void> close() async {}
   Future<void> minimize() async {}
