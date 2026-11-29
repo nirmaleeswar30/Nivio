@@ -943,6 +943,7 @@ class _NivioAppState extends ConsumerState<NivioApp> {
   Widget build(BuildContext context) {
     final themeKey = ref.watch(appThemeProvider);
     final uiScale = ref.watch(uiScaleProvider);
+    final screenPadding = ref.watch(screenPaddingProvider);
 
     return MaterialApp.router(
       showPerformanceOverlay: false,
@@ -1005,11 +1006,31 @@ class _NivioAppState extends ConsumerState<NivioApp> {
           );
         }
 
-        return Stack(
+        final app = Stack(
           children: [
             ClipRect(child: scaledContent),
             const _UiScaleConfirmationOverlay(),
           ],
+        );
+        if (screenPadding <= 0) return app;
+
+        // Screen padding (TV overscan, see screenPaddingProvider): shrink
+        // the whole app, the player included, inside a black border so the
+        // edges a TV crops off are empty.
+        final media = MediaQuery.of(context);
+        final dx = media.size.width * screenPadding / 100;
+        final dy = media.size.height * screenPadding / 100;
+        return ColoredBox(
+          color: Colors.black,
+          child: Padding(
+            padding: EdgeInsets.symmetric(horizontal: dx, vertical: dy),
+            child: MediaQuery(
+              data: media.copyWith(
+                size: Size(media.size.width - 2 * dx, media.size.height - 2 * dy),
+              ),
+              child: app,
+            ),
+          ),
         );
       },
       debugShowCheckedModeBanner: false,

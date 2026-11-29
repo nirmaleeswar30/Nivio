@@ -201,6 +201,35 @@ class UiScaleNotifier extends StateNotifier<double> {
   }
 }
 
+// Screen padding (TV overscan): empty space around the whole app, as a
+// percentage of the screen on each side, for TVs that crop the picture's
+// edges. Off (0) by default.
+const screenPaddingOptions = ['0', '2', '3', '5', '7'];
+
+final screenPaddingProvider =
+    StateNotifierProvider<ScreenPaddingNotifier, int>((ref) {
+  return ScreenPaddingNotifier();
+});
+
+class ScreenPaddingNotifier extends StateNotifier<int> {
+  static const _key = 'screen_padding_percent';
+
+  ScreenPaddingNotifier() : super(0) {
+    _load();
+  }
+
+  Future<void> _load() async {
+    final prefs = await SharedPreferences.getInstance();
+    state = (prefs.getInt(_key) ?? 0).clamp(0, 10);
+  }
+
+  Future<void> setPercent(int percent) async {
+    state = percent.clamp(0, 10);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setInt(_key, state);
+  }
+}
+
 // UI Scale Confirmation State & Provider
 class UiScaleConfirmationData {
   final bool isVisible;

@@ -955,6 +955,9 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
     if (_matches('ui scale zoom display interface size')) {
       results.add(_buildUiScaleTile(uiScale));
     }
+    if (AppPlatform.useDesktopLayout && _matches(_screenPaddingSearchTerms)) {
+      results.add(_buildScreenPaddingTile());
+    }
     if (_showLiquidGlassSetting && _matches(_liquidGlassSearchTerms)) {
       results.add(_buildLiquidGlassNavTile());
     }
@@ -1260,6 +1263,37 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
   bool get _showLiquidGlassSetting => (Platform.isAndroid || Platform.isIOS) && !AppPlatform.isTv;
 
   static const _liquidGlassSearchTerms = 'liquid glass navigation bar bottom nav tab bar blur';
+
+  static const _screenPaddingSearchTerms =
+      'screen padding overscan border edges cut off cropped zoom tv margin';
+
+  /// TV overscan (a TV, or a PC plugged into one): space around the whole
+  /// app (see screenPaddingProvider). Phones never overscan.
+  Widget _buildScreenPaddingTile() {
+    final percent = ref.watch(screenPaddingProvider);
+    String label(String option) => option == '0' ? 'Off' : '$option%';
+    return _buildActionTile(
+      icon: Icons.fit_screen_outlined,
+      title: 'Screen Padding',
+      subtitle: percent == 0
+          ? 'Off · add space around the app if your TV cuts off its edges'
+          : '$percent% on each side',
+      onTap: () => _showOptionSheet(
+        title: 'Screen Padding',
+        options: screenPaddingOptions,
+        labels: {for (final o in screenPaddingOptions) o: label(o)},
+        descriptions: {
+          for (final o in screenPaddingOptions)
+            o: o == '0'
+                ? 'Use the whole screen'
+                : 'Leave $o% of the screen empty on each side',
+        },
+        current: '$percent',
+        onSelected: (value) =>
+            ref.read(screenPaddingProvider.notifier).setPercent(int.parse(value)),
+      ),
+    );
+  }
 
   Widget _buildLiquidGlassNavTile() {
     return _buildSwitchTile(
@@ -4316,6 +4350,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
               onTap: _showThemeDialog,
             ),
             _buildUiScaleTile(uiScale, mobile: mobile),
+            if (AppPlatform.useDesktopLayout) _buildScreenPaddingTile(),
             if (_showLiquidGlassSetting) _buildLiquidGlassNavTile(),
           ],
         );
