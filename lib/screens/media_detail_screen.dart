@@ -1,3 +1,4 @@
+import 'package:nivio/core/release_status.dart';
 import 'package:nivio/core/tmdb_artwork.dart';
 import 'package:nivio/widgets/tab_artwork.dart';
 import 'dart:async';
@@ -2143,9 +2144,16 @@ class _MediaDetailScreenState extends ConsumerState<MediaDetailScreen> {
       widgets.add(_glassDetailTag(year, accentColor));
     }
 
-    // Status (Released/Releasing)
-    final status = media.mediaType == 'movie' ? 'Released' : 'Releasing';
-    widgets.add(_glassDetailTag(status, accentColor));
+    // Status (Upcoming / Released / Releasing), from the release date.
+    final status = releaseStatusLabel(
+      media.mediaType == 'movie'
+          ? media.releaseDate
+          : (media.firstAirDate ?? media.releaseDate),
+      releasedLabel: media.mediaType == 'movie' ? 'Released' : 'Releasing',
+    );
+    if (status != null) {
+      widgets.add(_glassDetailTag(status, accentColor));
+    }
 
     // Rating Percentage
     if ((media.voteAverage ?? 0) > 0) {
