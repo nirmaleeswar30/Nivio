@@ -1,6 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/legacy.dart';
 import 'package:nivio/models/search_result.dart';
+import 'package:nivio/core/release_status.dart';
 import 'package:nivio/providers/recommendations_provider.dart';
 import 'package:nivio/providers/service_providers.dart';
 import 'dart:ui';
@@ -80,7 +81,11 @@ final featuredContentProvider = FutureProvider<List<Map<String, dynamic>>>((ref)
           'year': year,
           'genres': genresList,
           'format': mediaType == 'tv' ? 'TV Series' : 'Movie',
-          'status': mediaType == 'tv' ? 'Releasing' : 'Released',
+          'status': releaseStatusLabel(
+                mediaType == 'tv' ? item['first_air_date']?.toString() : item['release_date']?.toString(),
+                releasedLabel: mediaType == 'tv' ? 'Releasing' : 'Released',
+              ) ??
+              '',
           'episodes': null,
           'season': null,
           'season_number': 1,
@@ -100,7 +105,12 @@ final featuredContentProvider = FutureProvider<List<Map<String, dynamic>>>((ref)
       final format = formatRaw == 'MOVIE' ? 'Anime Movie' : 'Anime';
       
       final statusRaw = item['status'] as String? ?? '';
-      final status = statusRaw == 'RELEASING' ? 'Releasing' : (statusRaw == 'FINISHED' ? 'Finished' : statusRaw);
+      final status = switch (statusRaw) {
+        'RELEASING' => 'Releasing',
+        'FINISHED' => 'Finished',
+        'NOT_YET_RELEASED' => 'Upcoming',
+        _ => statusRaw,
+      };
       
       final seasonRaw = item['season'] as String? ?? '';
       final seasonYear = item['seasonYear'];

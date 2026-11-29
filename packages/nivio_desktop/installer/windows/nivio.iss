@@ -22,6 +22,9 @@ DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
 OutputDir=..\..\dist\windows
 OutputBaseFilename=Nivio-Setup-{#AppVersion}
+; The Nivio logo on Setup.exe, its window and taskbar button, as Inzx does
+; (the same multi-size icon the app's exe uses).
+SetupIconFile=..\..\windows\runner\resources\app_icon.ico
 Compression=lzma
 SolidCompression=yes
 WizardStyle=modern
@@ -29,6 +32,7 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
 UninstallDisplayIcon={app}\{#MyAppExeName}
+UninstallDisplayName={#MyAppName}
 ; Installing over an older version: close a running Nivio instead of failing
 ; on files it has open (see also PrepareToInstall below). Nivio relaunches
 ; itself after a silent in-app update ([Run] below), so Windows doesn't need to.
