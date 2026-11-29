@@ -1,8 +1,19 @@
 #include "flutter_window.h"
 
+#include <flutter/method_result_functions.h>
+#include <flutter/standard_method_codec.h>
+
 #include <optional>
 
 #include "flutter/generated_plugin_registrant.h"
+
+namespace {
+
+// Ends the app if Dart hasn't answered a close request by then.
+constexpr UINT_PTR kCloseTimeoutTimer = 0x4e43;  // "NC"
+constexpr UINT kCloseTimeoutMs = 5000;
+
+}  // namespace
 
 FlutterWindow::FlutterWindow(const flutter::DartProject& project)
     : project_(project) {}
@@ -29,6 +40,9 @@ bool FlutterWindow::OnCreate() {
       GetHandle(), flutter_controller_->engine()->messenger());
   hdr_video_host_ = std::make_unique<HdrVideoHost>(
       GetHandle(), flutter_controller_->engine()->messenger());
+  window_channel_ = std::make_unique<flutter::MethodChannel<>>(
+      flutter_controller_->engine()->messenger(), "nivio/window",
+      &flutter::StandardMethodCodec::GetInstance());
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
@@ -44,6 +58,7 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  window_channel_ = nullptr;
   media_session_ = nullptr;
   hdr_video_host_ = nullptr;
   if (flutter_controller_) {
@@ -57,6 +72,28 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+  // Never let a close destroy the window: that tears Flutter and every
+  // plugin down inside WM_DESTROY, which hung or crashed and left the process
+  // running (same fix as Inzx). Dart hides the window and replies, the reply
+  // ends the message loop, and main.cpp ends the process. If Dart has no
+  // handler yet, fails, or takes over 5 s, the loop ends anyway.
+  if (message == WM_CLOSE && window_channel_) {
+    SetTimer(hwnd, kCloseTimeoutTimer, kCloseTimeoutMs, nullptr);
+    window_channel_->InvokeMethod(
+        "closeRequested", nullptr,
+        std::make_unique<flutter::MethodResultFunctions<>>(
+            [](const flutter::EncodableValue*) { PostQuitMessage(0); },
+            [](const std::string&, const std::string&,
+               const flutter::EncodableValue*) { PostQuitMessage(0); },
+            [] { PostQuitMessage(0); }));
+    return 0;
+  }
+  if (message == WM_TIMER && wparam == kCloseTimeoutTimer) {
+    KillTimer(hwnd, kCloseTimeoutTimer);
+    PostQuitMessage(0);
+    return 0;
+  }
+
   if (hdr_video_host_) {
     hdr_video_host_->HandleMessage(message, wparam, lparam);
   }

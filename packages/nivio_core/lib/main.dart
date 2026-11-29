@@ -10,6 +10,7 @@ import 'package:app_links/app_links.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show MethodChannel;
 import 'package:nivio/services/scrapers/net_mirror_source.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -147,6 +148,28 @@ Future<bool> _handleDesktopSingleInstance(List<String> args) async {
   }
 }
 
+bool _closingWindow = false;
+
+/// However the window is closed (title bar button, Alt+F4, taskbar, the
+/// system), the Windows runner hands the close here instead of destroying the
+/// window: destroying it tore Flutter and mpv down inside WM_DESTROY, which
+/// hung and left Nivio running in the background (same fix as Inzx). See
+/// FlutterWindow::MessageHandler in windows/runner/flutter_window.cpp. The
+/// window is hidden first so the close looks instant; the reply ends the
+/// message loop, and the runner then ends the process (windows/runner/main.cpp).
+void _installWindowsCloseHandler() {
+  const MethodChannel('nivio/window').setMethodCallHandler((call) async {
+    if (call.method != 'closeRequested' || _closingWindow) return null;
+    _closingWindow = true;
+    try {
+      await windowManager.hide().timeout(const Duration(seconds: 2));
+    } catch (_) {
+      // Close anyway.
+    }
+    return null;
+  });
+}
+
 void main([List<String> args = const []]) async {
   _launchArgs = args;
   try {
@@ -191,6 +214,7 @@ void main([List<String> args = const []]) async {
         await windowManager.show();
         await windowManager.focus();
       });
+      if (Platform.isWindows) _installWindowsCloseHandler();
     }
 
     // Preserve splash screen while initializing

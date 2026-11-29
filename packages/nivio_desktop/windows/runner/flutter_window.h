@@ -3,6 +3,7 @@
 
 #include <flutter/dart_project.h>
 #include <flutter/flutter_view_controller.h>
+#include <flutter/method_channel.h>
 
 #include <memory>
 
@@ -36,6 +37,9 @@ class FlutterWindow : public Win32Window {
 
   // Native video window behind the app window for true HDR playback.
   std::unique_ptr<HdrVideoHost> hdr_video_host_;
+
+  // Hands close requests to Dart (_installWindowsCloseHandler in main.dart).
+  std::unique_ptr<flutter::MethodChannel<>> window_channel_;
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_

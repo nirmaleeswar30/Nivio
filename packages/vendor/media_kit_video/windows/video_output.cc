@@ -53,7 +53,7 @@ VideoOutput::VideoOutput(int64_t handle,
             nullptr,
         };
         mpv_render_param params[] = {
-            {MPV_RENDER_PARAM_API_TYPE, MPV_RENDER_API_TYPE_OPENGL},
+            {MPV_RENDER_PARAM_API_TYPE, const_cast<char*>(MPV_RENDER_API_TYPE_OPENGL)},
             {MPV_RENDER_PARAM_OPENGL_INIT_PARAMS, &gl_init_params},
             {MPV_RENDER_PARAM_INVALID, nullptr},
         };
@@ -87,7 +87,7 @@ VideoOutput::VideoOutput(int64_t handle,
           std::make_unique<uint8_t[]>(SW_RENDERING_PIXEL_BUFFER_SIZE);
       Resize(width_.value_or(1), height_.value_or(1));
       mpv_render_param params[] = {
-          {MPV_RENDER_PARAM_API_TYPE, MPV_RENDER_API_TYPE_SW},
+          {MPV_RENDER_PARAM_API_TYPE, const_cast<char*>(MPV_RENDER_API_TYPE_SW)},
           {MPV_RENDER_PARAM_INVALID, nullptr},
       };
       if (mpv_render_context_create(&render_context_, handle_, params) == 0) {
@@ -182,7 +182,7 @@ void VideoOutput::Render() {
       auto pitch = 4 * size[0];
       mpv_render_param params[]{
           {MPV_RENDER_PARAM_SW_SIZE, size},
-          {MPV_RENDER_PARAM_SW_FORMAT, "rgb0"},
+          {MPV_RENDER_PARAM_SW_FORMAT, const_cast<char*>("rgb0")},
           {MPV_RENDER_PARAM_SW_STRIDE, &pitch},
           {MPV_RENDER_PARAM_SW_POINTER, pixel_buffer_.get()},
           {MPV_RENDER_PARAM_INVALID, nullptr},

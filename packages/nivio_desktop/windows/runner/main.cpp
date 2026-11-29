@@ -83,6 +83,15 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
     ::DispatchMessage(&msg);
   }
 
-  ::CoUninitialize();
+  // Closing ends the message loop without destroying the HWND (see
+  // FlutterWindow::MessageHandler), after Dart has hidden the window. End the
+  // process here rather than tearing Flutter and the plugins down: that
+  // teardown hung or crashed and left Nivio running in the background.
+  // flutter_volume_controller's volume callback can fire into the destroyed
+  // engine, and FFmpegKit's MinGW runtime (libwinpthread-1.dll) crashes
+  // unloading while its threads still run. The teardown saves nothing: files
+  // Dart wrote are already with the OS, and Windows drops the media session,
+  // the HDR video window and open sockets with the process.
+  ::TerminateProcess(::GetCurrentProcess(), EXIT_SUCCESS);
   return EXIT_SUCCESS;
 }
