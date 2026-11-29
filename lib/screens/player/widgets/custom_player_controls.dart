@@ -845,6 +845,13 @@ class CustomPlayerControlsState extends ConsumerState<CustomPlayerControls> {
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
                         children: [
+                        // Live streams can't be seeked: a LIVE badge
+                        // instead of the time & progress bar.
+                          if (widget.isLive)
+                            const Align(
+                              alignment: Alignment.centerLeft,
+                              child: _LiveBadge(),
+                            ),
                         // Time & Progress Bar
                           if (!widget.isLive)
                             StreamBuilder(
@@ -1016,6 +1023,38 @@ class CustomPlayerControlsState extends ConsumerState<CustomPlayerControls> {
   }
 }
 
+
+/// Red "● LIVE" pill shown in place of the seek bar on live streams.
+class _LiveBadge extends StatelessWidget {
+  const _LiveBadge();
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+      decoration: BoxDecoration(
+        color: const Color(0xFFE53935),
+        borderRadius: BorderRadius.circular(4),
+      ),
+      child: const Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(Icons.circle, size: 8, color: Colors.white),
+          SizedBox(width: 6),
+          Text(
+            'LIVE',
+            style: TextStyle(
+              color: Colors.white,
+              fontSize: 13,
+              fontWeight: FontWeight.bold,
+              letterSpacing: 1,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
 
 /// Seek-bar track that also marks skippable segments (intro / outro), like
 /// chapter marks on YouTube's bar: a brighter band over the track, drawn on
