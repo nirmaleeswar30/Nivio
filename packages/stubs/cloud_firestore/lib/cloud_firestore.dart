@@ -34,15 +34,12 @@ class CollectionReference {
     );
 
     final token = await FirebaseAuth.instance.currentUser?.getIdToken();
-    print('🔑 Firestore REST Target URL: $url');
-    print('🔑 Firestore REST ID Token: ${token != null ? "${token.substring(0, 10)}..." : "null"}');
     final headers = <String, String>{
       'content-type': 'application/json',
     };
     if (token != null) {
       headers['Authorization'] = 'Bearer $token';
     }
-    print('🔑 Firestore REST Headers: $headers');
 
     final response = await http.get(url, headers: headers);
     if (response.statusCode == 404) {
