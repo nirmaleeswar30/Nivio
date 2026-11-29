@@ -1,13 +1,12 @@
 import 'dart:async';
 
-import 'dart:io';
-
 import 'package:hive_ce/hive.dart';
 import 'package:rqbit_ffi/rqbit_ffi.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../core/debug_log.dart';
 import '../../models/search_result.dart';
+import '../../providers/settings_providers.dart' show TorrentCacheSettingsNotifier;
 import '../download_service.dart';
 import '../tmdb_service.dart';
 import 'anitomy.dart';
@@ -26,6 +25,15 @@ class TorrentFileSizeException implements Exception {
   const TorrentFileSizeException(this.message);
 
   final String message;
+
+  @override
+  String toString() => message;
+}
+
+class TorrentStorageException implements Exception {
+  const TorrentStorageException();
+
+  static const message = 'Not enough free space for the torrent playback buffer.';
 
   @override
   String toString() => message;
@@ -59,15 +67,13 @@ class TorrentStreamHandle {
   Future<TorrentStats> stats() => client.getStats(torrentId);
 }
 
-/// A next episode pre-added to rqbit for binge mode. [fromPack] means it's a
-/// file inside the already-active season-pack torrent (no new torrent added).
+/// A next episode pre-added to rqbit for binge mode.
 typedef _BingeEpisode = ({String mediaType, int mediaId, int season, int episode, String? group});
 
 class _PrefetchEntry {
   final _BingeEpisode target;
   final int torrentId;
   final int fileIndex;
-  final String url;
   final String title;
   final String fileName;
   final bool fromPack;
@@ -78,7 +84,6 @@ class _PrefetchEntry {
     required this.target,
     required this.torrentId,
     required this.fileIndex,
-    required this.url,
     required this.title,
     required this.fileName,
     required this.fromPack,
@@ -124,6 +129,55 @@ class TorrentStreamService {
   // stopActive — that would kill the user's ongoing download.
   bool _activeIsAdopted = false;
   RqbitClient? _client;
+  final _playbackMetadata = <int, AddTorrentResponse>{};
+  final _temporaryTorrentIds = <int>{};
+
+  Future<AddTorrentResponse> _resolveMetadata(
+    RqbitClient client,
+    TorrentResult torrent,
+    Duration timeout,
+  ) => client.addTorrent(
+    torrent.link,
+    listOnly: true,
+    timeout: timeout,
+  ).timeout(timeout);
+
+  Future<AddTorrentResponse> _addPlaybackFile(
+    RqbitClient client,
+    AddTorrentResponse metadata,
+    TorrentFileInfo file,
+    SharedPreferences prefs, {
+    bool prefetch = false,
+  }) async {
+    final persist = prefs.getBool('torrent_persist_files') ?? false;
+    final cache = TorrentCacheSettingsNotifier.read(prefs);
+    try {
+      final add = await client.addResolvedTorrent(
+        metadata,
+        fileIndex: file.index,
+        playbackCacheBytes: persist ? null : cache.limitMiB * 1024 * 1024,
+        rollingCache: !persist && (prefetch || cache.alwaysRolling),
+      );
+      final id = add.id;
+      if (id != null) {
+        _playbackMetadata[id] = metadata;
+        if (!persist) _temporaryTorrentIds.add(id);
+      }
+      return add;
+    } on RqbitApiException catch (error) {
+      if (error.body.contains(TorrentStorageException.message)) {
+        throw const TorrentStorageException();
+      }
+      rethrow;
+    }
+  }
+
+  void _warmPlaybackFile(RqbitClient client, int id, TorrentFileInfo file) {
+    if (!_temporaryTorrentIds.contains(id)) return;
+    unawaited(client.warmStream(id, file.index, file.length).catchError((Object error) {
+      _log('Could not prefetch torrent pieces: $error');
+    }));
+  }
 
   // Binge prefetch: the next episode pre-added to rqbit (metadata + first
   // pieces) so switching to it is near-instant.
@@ -235,6 +289,7 @@ class TorrentStreamService {
             media: media, requireEpisodeMatch: binge);
         if (handle != null) return handle;
       } catch (error) {
+        if (error is TorrentStorageException) rethrow;
         _log('Preferred release could not start: $error');
       }
     }
@@ -286,8 +341,7 @@ class TorrentStreamService {
   }
 
   /// Season-pack fast path: if the currently-streaming torrent is a multi-file
-  /// pack that also contains [episode], returns a handle streaming that file
-  /// directly — no new search, no re-add. Returns null if it isn't in the pack.
+  /// pack that also contains [episode], reuses its resolved metadata.
   Future<TorrentStreamHandle?> nextEpisodeInActiveTorrent({
     required SearchResult media,
     required int episode,
@@ -312,15 +366,32 @@ class TorrentStreamService {
         requireEpisodeMatch: true,
       );
       if (file == null) return null;
-      if (!prepareOnly && !_activeIsAdopted) {
-        try {
-          await client.updateOnlyFiles(id, [file.index]);
-        } catch (_) {}
+      var episodeTorrentId = id;
+      final metadata = _playbackMetadata[id];
+      final prefs = await SharedPreferences.getInstance();
+      if (_activeTorrentId != id) return null;
+      if (metadata != null && !_activeIsAdopted &&
+          (_temporaryTorrentIds.contains(id) || prefs.getBool('torrent_persist_files') != true)) {
+        final add = await _addPlaybackFile(client, metadata, file, prefs, prefetch: prepareOnly);
+        episodeTorrentId = add.id ?? id;
+        if (_activeTorrentId != id) {
+          if (episodeTorrentId != id && episodeTorrentId != _activeTorrentId) {
+            await _releaseTorrent(episodeTorrentId);
+          }
+          return null;
+        }
+      }
+      if (prepareOnly) {
+        if (episodeTorrentId != id) _warmPlaybackFile(client, episodeTorrentId, file);
+      } else {
+        final releaseGroup = _activeReleaseGroup;
+        await _promoteTorrent(media, episodeTorrentId, releaseGroup);
+        await _preparePlayback(client, episodeTorrentId, file.index);
       }
       _log('season-pack fast path: episode $episode -> file[${file.index}] "${file.name}"');
       return TorrentStreamHandle(
-        url: client.streamUrl(id, file.index),
-        torrentId: id,
+        url: client.streamUrl(episodeTorrentId, file.index),
+        torrentId: episodeTorrentId,
         fileIndex: file.index,
         fileName: file.name,
         client: client,
@@ -328,6 +399,8 @@ class TorrentStreamService {
         releaseGroup: _activeReleaseGroup,
         fromPack: true,
       );
+    } on TorrentStorageException {
+      rethrow;
     } catch (_) {
       return null;
     }
@@ -353,8 +426,7 @@ class TorrentStreamService {
     _prefetching = request;
     int? addedId;
     try {
-      // If the active torrent is a pack that already has this episode, we don't
-      // need to add anything — just note the file to switch to.
+      // Reuse pack metadata when it already contains the next episode.
       var pack = await nextEpisodeInActiveTorrent(
         media: media,
         episode: episode,
@@ -363,6 +435,7 @@ class TorrentStreamService {
         preferredGroup: preferredGroup,
         prepareOnly: true,
       );
+      if (pack != null && pack.torrentId != activeId) addedId = pack.torrentId;
       if (_prefetching != request || _activeTorrentId != activeId) return;
       if (pack != null) {
         _cachePack(target, pack);
@@ -392,6 +465,7 @@ class TorrentStreamService {
             preferredGroup: preferredGroup,
             prepareOnly: true,
           );
+          if (pack != null && pack.torrentId != activeId) addedId = pack.torrentId;
           if (_prefetching != request || _activeTorrentId != activeId) return;
           if (pack != null) {
             _cachePack(target, pack);
@@ -424,19 +498,10 @@ class TorrentStreamService {
 
       final client = await RqbitEngine.instance.ensureStarted();
       _client ??= client;
-      final add = await client.addTorrent(
-        best.link,
-        isUrl: best.link.startsWith('http') ? true : null,
-      );
-      final id = add.id;
-      if (id == null) return;
-      addedId = id;
-
-      var details = await client.getDetails(id);
-      for (var i = 0; details.files.isEmpty && i < 30; i++) {
-        await Future.delayed(const Duration(seconds: 1));
-        details = await client.getDetails(id);
-      }
+      final prefs = await SharedPreferences.getInstance();
+      if (_prefetching != request || _activeTorrentId != activeId) return;
+      final metadata = await _resolveMetadata(client, best, const Duration(seconds: 30));
+      final details = metadata.details;
       if (details.files.isEmpty || _prefetching != request || _activeTorrentId != activeId) return;
 
       TorrentFileInfo? file = best.fileIndex != null
@@ -451,24 +516,23 @@ class TorrentStreamService {
         allowUnnumberedSingle: !best.isBatch,
       );
       if (file == null) return;
-      if (id != activeId) {
-        try {
-          await client.updateOnlyFiles(id, [file.index]);
-        } catch (_) {}
-      }
+      final add = await _addPlaybackFile(client, metadata, file, prefs, prefetch: true);
+      final id = add.id;
+      if (id == null) return;
+      addedId = id;
       if (_prefetching != request || _activeTorrentId != activeId) return;
 
       _cachePrefetch(_PrefetchEntry(
         target: target,
         torrentId: id,
         fileIndex: file.index,
-        url: client.streamUrl(id, file.index),
         title: best.title,
         fileName: file.name,
         fromPack: false,
         resolution: best.parsed.resolution,
         releaseGroup: best.parsed.releaseGroup ?? Anitomy.parse(file.name).releaseGroup,
       ));
+      if (id != activeId) _warmPlaybackFile(client, id, file);
       _log('prefetched episode $episode -> torrent $id file[${file.index}]');
     } catch (e) {
       _log('prefetch error: $e');
@@ -485,7 +549,6 @@ class TorrentStreamService {
       target: target,
       torrentId: pack.torrentId,
       fileIndex: pack.fileIndex,
-      url: pack.url,
       title: pack.title,
       fileName: pack.fileName,
       fromPack: true,
@@ -497,7 +560,7 @@ class TorrentStreamService {
   void _cachePrefetch(_PrefetchEntry entry) {
     final old = _prefetch;
     _prefetch = entry;
-    if (old != null && !old.fromPack && old.torrentId != entry.torrentId &&
+    if (old != null && old.torrentId != entry.torrentId &&
         old.torrentId != _activeTorrentId) {
       unawaited(_releaseTorrent(old.torrentId));
     }
@@ -514,33 +577,33 @@ class TorrentStreamService {
   }) async {
     final p = _prefetch;
     final target = _bingeEpisode(media, season, episode, preferredGroup);
-    if (p == null || p.target != target || (p.fromPack && p.torrentId != _activeTorrentId)) return null;
+    if (p == null || p.target != target) return null;
     _prefetch = null;
     final client = _client;
     if (client == null) return null;
 
-    if (!p.fromPack) {
-      final old = _activeTorrentId ?? _lastStreamedTorrentId;
-      final oldAdopted = _activeIsAdopted;
-      _activeTorrentId = p.torrentId;
-      _lastStreamedTorrentId = p.torrentId;
-      _activeIsAdopted = false;
-      _activeMedia = (mediaType: media.mediaType, mediaId: media.id);
-      _activeReleaseGroup = p.releaseGroup?.trim();
-      // Never release an adopted download torrent — it belongs to DownloadService.
-      if (old != null && old != p.torrentId && !oldAdopted) {
-        unawaited(_releaseTorrent(old));
+    var id = p.torrentId;
+    final metadata = _playbackMetadata[id];
+    if (metadata != null && !_isDownloadTorrent(id)) {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        final file = metadata.details.files[p.fileIndex];
+        final add = await _addPlaybackFile(client, metadata, file, prefs);
+        id = add.id ?? id;
+      } catch (_) {
+        if (p.torrentId != _activeTorrentId) await _releaseTorrent(p.torrentId);
+        rethrow;
+      }
+      if (id != p.torrentId && p.torrentId != _activeTorrentId) {
+        await _releaseTorrent(p.torrentId);
       }
     }
-    if (!_activeIsAdopted) {
-      try {
-        await client.updateOnlyFiles(p.torrentId, [p.fileIndex]);
-      } catch (_) {}
-    }
-    _log('consuming prefetch for episode $episode (torrent ${p.torrentId})');
+    await _promoteTorrent(media, id, p.releaseGroup);
+    await _preparePlayback(client, id, p.fileIndex);
+    _log('consuming prefetch for episode $episode (torrent $id)');
     return TorrentStreamHandle(
-      url: p.url,
-      torrentId: p.torrentId,
+      url: client.streamUrl(id, p.fileIndex),
+      torrentId: id,
       fileIndex: p.fileIndex,
       fileName: p.fileName,
       client: client,
@@ -555,12 +618,53 @@ class TorrentStreamService {
   Future<void> _releaseTorrent(int id) async {
     final client = _client;
     if (client == null) return;
+    final knownPlayback = _playbackMetadata.remove(id) != null;
+    final temporary = _temporaryTorrentIds.remove(id);
     try {
-      if (Hive.isBoxOpen('downloads') && DownloadService.box.values.any((item) => item.torrentId == id)) return;
+      if (_isDownloadTorrent(id)) return;
       final prefs = await SharedPreferences.getInstance();
-      final persist = prefs.getBool('torrent_persist_files') ?? false;
+      final persist = knownPlayback ? !temporary : prefs.getBool('torrent_persist_files') ?? false;
       persist ? await client.forget(id) : await client.delete(id);
     } catch (_) {}
+  }
+
+  bool _isDownloadTorrent(int id) => Hive.isBoxOpen('downloads') &&
+      DownloadService.box.values.any((item) => item.torrentId == id);
+
+  Future<void> _promoteTorrent(SearchResult media, int id, String? releaseGroup) async {
+    final previous = _activeTorrentId ?? _lastStreamedTorrentId;
+    final previousAdopted = _activeIsAdopted;
+    _activeTorrentId = id;
+    _lastStreamedTorrentId = id;
+    _activeIsAdopted = _isDownloadTorrent(id);
+    _activeMedia = (mediaType: media.mediaType, mediaId: media.id);
+    _activeReleaseGroup = releaseGroup?.trim();
+    if (previous != null && previous != id && !previousAdopted) {
+      await _releaseTorrent(previous);
+    }
+  }
+
+  Future<void> _preparePlayback(RqbitClient client, int id, int fileIndex,
+      [void Function(String)? onStatus]) async {
+    if (_isDownloadTorrent(id)) return;
+    for (var retry = 0; retry < 40; retry++) {
+      try {
+        final stats = await client.getStats(id);
+        if (stats.state == 'paused') {
+          await client.start(id);
+          break;
+        }
+        if (stats.state == 'live' || stats.state == 'error') break;
+        onStatus?.call('Verifying cached data…');
+      } catch (_) {}
+      await Future.delayed(const Duration(milliseconds: 500));
+    }
+    // A persistent torrent already in the session may be on another pack file.
+    if (!_temporaryTorrentIds.contains(id)) {
+      try {
+        await client.updateOnlyFiles(id, [fileIndex]);
+      } catch (_) {}
+    }
   }
 
   /// Searches and ranks torrents for a given anime query, returning all candidates.
@@ -634,7 +738,6 @@ class TorrentStreamService {
         'res=${best.parsed.resolution} type=${best.type} link=${best.link.substring(0, best.link.length.clamp(0, 60))}…');
 
     final prefs = await SharedPreferences.getInstance();
-    final persistFiles = prefs.getBool('torrent_persist_files') ?? false;
 
     onStatus?.call('Starting: ${best.title}');
     _log('starting rqbit engine…');
@@ -643,30 +746,16 @@ class TorrentStreamService {
     _client = client;
 
     if (cancelled?.call() == true) return null;
-    final add = await client.addTorrent(
-      best.link,
-      isUrl: best.link.startsWith('http') ? true : null,
-    );
-    final id = add.id;
-    if (id == null) return null;
-    _log('torrent added id=$id; waiting for metadata/files…');
-
-    // Magnets resolve metadata from peers — wait for the file list.
-    final metadataWait = Stopwatch()..start();
-    final maxWait = metadataTimeout ?? const Duration(seconds: 60);
-    var details = await client.getDetails(id);
-    for (var i = 0; details.files.isEmpty && metadataWait.elapsed < maxWait &&
-        cancelled?.call() != true; i++) {
-      onStatus?.call('Fetching metadata from peers… (${i}s)');
-      await Future.delayed(const Duration(seconds: 1));
-      details = await client.getDetails(id);
-    }
-    if (details.files.isEmpty || cancelled?.call() == true) {
-      _log('=> torrent metadata wait ended after ${metadataWait.elapsed.inSeconds}s for id=$id');
+    final AddTorrentResponse metadata;
+    onStatus?.call('Fetching torrent file list…');
+    try {
+      metadata = await _resolveMetadata(client, best, metadataTimeout ?? const Duration(seconds: 60));
+    } on TimeoutException {
       if (cancelled?.call() != true) onStatus?.call('Could not fetch metadata (no peers?)');
-      if (id != _activeTorrentId) await _releaseTorrent(id);
       return null;
     }
+    if (cancelled?.call() == true) return null;
+    final details = metadata.details;
     _log('metadata ready: ${details.files.length} file(s) in torrent');
     final season = query is MediaTorrentQuery
         ? query.season
@@ -693,13 +782,9 @@ class TorrentStreamService {
     if (file == null) {
       _log('=> resolver found no playable file');
       onStatus?.call('No playable file in torrent');
-      if (id != _activeTorrentId) await _releaseTorrent(id);
       return null;
     }
     if (maxFileBytes != null && (file.length <= 0 || file.length > maxFileBytes)) {
-      if (id != _activeTorrentId && id != _prefetch?.torrentId) {
-        await _releaseTorrent(id);
-      }
       throw TorrentFileSizeException(
         file.length <= 0
             ? 'Could not verify the torrent video’s file size.'
@@ -707,46 +792,24 @@ class TorrentStreamService {
       );
     }
     _log('resolved file[${file.index}]="${file.name}" -> streaming');
+    final add = await _addPlaybackFile(client, metadata, file, prefs);
+    final id = add.id;
+    if (id == null) return null;
+    if (cancelled?.call() == true) {
+      if (id != _activeTorrentId && id != _prefetch?.torrentId) await _releaseTorrent(id);
+      return null;
+    }
 
-    // Keep the prior stream until the chosen release has a playable file.
-    final prev = _activeTorrentId ?? _lastStreamedTorrentId;
-    final prevAdopted = _activeIsAdopted;
-    _activeTorrentId = id;
-    _lastStreamedTorrentId = id;
-    _activeIsAdopted = false;
-    _activeMedia = (mediaType: media.mediaType, mediaId: media.id);
     final releaseGroup = (best.parsed.releaseGroup ?? Anitomy.parse(file.name).releaseGroup)?.trim();
-    _activeReleaseGroup = releaseGroup;
-    if (prev != null && prev != id && !prevAdopted) await _releaseTorrent(prev);
-    if (!persistFiles) {
-      unawaited(_cleanupOldStreamingCache(client, currentTorrentId: id, details: details));
+    final prefetched = _prefetch;
+    _prefetch = null;
+    _prefetching = null;
+    if (prefetched != null && prefetched.torrentId != id &&
+        prefetched.torrentId != _activeTorrentId) {
+      await _releaseTorrent(prefetched.torrentId);
     }
-
-    // Wait out the initializing/checking state (up to ~20s) so the stream
-    // endpoint can actually serve the file header when mpv opens it. When replaying
-    // a torrent that was partially streamed previously, rqbit enters 'initializing'
-    // while hash-checking on-disk pieces. If mpv connects while rqbit is initializing,
-    // the stream endpoint serves nothing and mpv gets stuck at 0:00 forever.
-    for (int i = 0; i < 40; i++) {
-      try {
-        final stats = await client.getStats(id);
-        final state = stats.state.toLowerCase();
-        if (state == 'live' || stats.finished || state == 'error') break;
-        onStatus?.call(
-            'Verifying cached data… (${(stats.progressBytes / 1024 / 1024).toStringAsFixed(1)} MB)');
-      } catch (_) {}
-      await Future.delayed(const Duration(milliseconds: 500));
-    }
-
-    // Restrict download to just the target file (faster, less disk).
-    for (int retry = 0; retry < 5; retry++) {
-      try {
-        await client.updateOnlyFiles(id, [file.index]);
-        break;
-      } catch (_) {
-        await Future.delayed(const Duration(milliseconds: 200));
-      }
-    }
+    await _promoteTorrent(media, id, releaseGroup);
+    await _preparePlayback(client, id, file.index, onStatus);
 
     // Keep the process alive for peers while backgrounded (Android; no-op else).
     unawaited(TorrentForegroundService.instance
@@ -811,7 +874,7 @@ class TorrentStreamService {
     _prefetching = null;
     final prefetched = _prefetch;
     _prefetch = null;
-    if (prefetched != null && !prefetched.fromPack && prefetched.torrentId != id) {
+    if (prefetched != null && prefetched.torrentId != id) {
       unawaited(_releaseTorrent(prefetched.torrentId));
     }
     // An adopted torrent is owned by DownloadService's ongoing download — just
@@ -824,6 +887,8 @@ class TorrentStreamService {
       try {
         if (deleteFiles) {
           await client.delete(id);
+          _playbackMetadata.remove(id);
+          _temporaryTorrentIds.remove(id);
           _lastStreamedTorrentId = null;
         } else {
           _lastStreamedTorrentId = id;
@@ -832,82 +897,6 @@ class TorrentStreamService {
       } catch (_) {}
     }
     unawaited(TorrentForegroundService.instance.stop());
-  }
-
-  /// Cleans up previous streaming torrents and disk cache when a new torrent is played.
-  Future<void> _cleanupOldStreamingCache(
-    RqbitClient client, {
-    required int currentTorrentId,
-    required TorrentDetails details,
-  }) async {
-    try {
-      final activeDownloadTorrentIds = <int>{};
-      final activeDownloadPaths = <String>{};
-      if (Hive.isBoxOpen('downloads')) {
-        for (final item in DownloadService.box.values) {
-          if (item.torrentId != null) activeDownloadTorrentIds.add(item.torrentId!);
-          if (item.savePath.isNotEmpty) activeDownloadPaths.add(item.savePath);
-        }
-      }
-
-      // 1. Delete any other torrents in rqbit session not belonging to DownloadService
-      final allTorrents = await client.listTorrents();
-      for (final t in allTorrents) {
-        final tId = t.id;
-        if (tId != null && tId != currentTorrentId && !activeDownloadTorrentIds.contains(tId)) {
-          _log('🗑️ Purging previous streaming torrent $tId (${t.name}) from rqbit');
-          try {
-            await client.delete(tId);
-          } catch (_) {}
-        }
-      }
-
-      // 2. Clear prefetch if it was for a different torrent
-      if (_prefetch != null && _prefetch!.torrentId != currentTorrentId) {
-        final pId = _prefetch!.torrentId;
-        _prefetch = null;
-        if (!activeDownloadTorrentIds.contains(pId)) {
-          try {
-            await client.delete(pId);
-          } catch (_) {}
-        }
-      }
-
-      // 3. Clean up any leftover folders/files in the torrents cache directory
-      final downloadDir = RqbitEngine.instance.downloadDir;
-      if (downloadDir != null) {
-        final dir = Directory(downloadDir);
-        if (await dir.exists()) {
-          final keepNames = <String>{};
-          if (details.name != null && details.name!.isNotEmpty) {
-            keepNames.add(details.name!);
-          }
-          for (final f in details.files) {
-            if (f.name.isNotEmpty) {
-              keepNames.add(f.name.split(Platform.pathSeparator).first);
-              keepNames.add(f.name.split('/').first);
-            }
-          }
-
-          final entities = await dir.list().toList();
-          for (final entity in entities) {
-            final baseName = entity.uri.pathSegments.where((s) => s.isNotEmpty).lastOrNull ?? '';
-            if (baseName.isEmpty) continue;
-            if (keepNames.contains(baseName)) continue;
-            if (activeDownloadPaths.any((p) => p.contains(baseName))) continue;
-
-            try {
-              _log('🧹 Purging old torrent streaming cache from disk: ${entity.path}');
-              await entity.delete(recursive: true);
-            } catch (e) {
-              _log('Failed to delete old torrent cache ${entity.path}: $e');
-            }
-          }
-        }
-      }
-    } catch (e) {
-      _log('Warning: cleanupOldStreamingCache error: $e');
-    }
   }
 
   Future<List<TorrentResult>> _gather(AnimeQuery query) async {

@@ -136,6 +136,9 @@ class _TorrentSourceSettingsScreen extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final enabled = ref.watch(enableTorrentsProvider);
     final autoplay = ref.watch(torrentAutoplayProvider);
+    final persistFiles = ref.watch(torrentPersistFilesProvider);
+    final cache = ref.watch(torrentCacheSettingsProvider);
+    final cacheEnabled = enabled && !persistFiles;
     return Scaffold(
       appBar: const SettingsPageHeader('Torrent sources'),
       body: SafeArea(
@@ -244,12 +247,34 @@ class _TorrentSourceSettingsScreen extends ConsumerWidget {
                         subtitle: const Text(
                           'Keep files on disk after playback stops.',
                         ),
-                        value: ref.watch(torrentPersistFilesProvider),
+                        value: persistFiles,
                         onChanged: enabled
                             ? ref
                                   .read(torrentPersistFilesProvider.notifier)
                                   .setEnabled
                             : null,
+                      ),
+                      SwitchListTile(
+                        title: const Text('Always use rolling cache'),
+                        subtitle: Text(persistFiles
+                            ? 'Available when Persist torrent files is off.'
+                            : 'Auto uses the rolling cache if the video won’t fit.'),
+                        value: cache.alwaysRolling,
+                        onChanged: cacheEnabled
+                            ? ref.read(torrentCacheSettingsProvider.notifier).setAlwaysRolling
+                            : null,
+                      ),
+                      ListTile(
+                        title: const Text('Torrent playback cache limit'),
+                        subtitle: const Text('Maximum disk space per torrent when rolling.'),
+                        trailing: Text('${cache.limitMiB} MiB'),
+                        enabled: cacheEnabled,
+                        onTap: cacheEnabled ? () async {
+                          final limit = await _chooseTorrentCacheLimit(context, cache.limitMiB);
+                          if (limit != null && context.mounted) {
+                            await ref.read(torrentCacheSettingsProvider.notifier).setLimitMiB(limit);
+                          }
+                        } : null,
                       ),
                     ],
                   ),
@@ -261,6 +286,56 @@ class _TorrentSourceSettingsScreen extends ConsumerWidget {
       ),
     );
   }
+}
+
+Future<int?> _chooseTorrentCacheLimit(BuildContext context, int current) async {
+  final selected = await showDialog<int>(
+    context: context,
+    builder: (context) => SimpleDialog(
+      title: const Text('Torrent playback cache limit'),
+      children: [
+        for (final limit in [256, 512, 1024, 2048])
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(context, limit),
+            child: Text(limit < 1024 ? '$limit MiB' : '${limit ~/ 1024} GiB'),
+          ),
+        SimpleDialogOption(
+          onPressed: () => Navigator.pop(context, 0),
+          child: const Text('Custom'),
+        ),
+      ],
+    ),
+  );
+  if (selected != 0 || !context.mounted) return selected;
+
+  final form = GlobalKey<FormState>();
+  var limit = current;
+  return showDialog<int>(
+    context: context,
+    builder: (context) => AlertDialog(
+      title: const Text('Custom cache limit'),
+      content: Form(
+        key: form,
+        child: TextFormField(
+          initialValue: '$current',
+          keyboardType: TextInputType.number,
+          decoration: const InputDecoration(labelText: 'Cache limit in MiB'),
+          validator: (value) => TorrentCacheSettingsNotifier.validLimit(int.tryParse(value?.trim() ?? ''))
+              ? null
+              : 'Enter 128–16384 MiB.',
+          onSaved: (value) => limit = int.parse(value!.trim()),
+        ),
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+        TextButton(onPressed: () {
+          if (!form.currentState!.validate()) return;
+          form.currentState!.save();
+          Navigator.pop(context, limit);
+        }, child: const Text('Save')),
+      ],
+    ),
+  );
 }
 
 class _SectionHeading extends StatelessWidget {

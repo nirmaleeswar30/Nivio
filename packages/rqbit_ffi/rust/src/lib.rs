@@ -113,6 +113,9 @@ pub extern "C" fn rqbit_start(port: u16, output_dir: *const c_char) -> i32 {
                 let http_opts = HttpApiOptions {
                     read_only: false,   // required so POST /torrents works
                     allow_create: true, // enables POST /torrents/create (local seeding)
+                    // Playback reuses the metainfo resolved by the list-only
+                    // request. Allow the 32 MiB peer metadata limit plus its envelope.
+                    max_upload_body_size: Some(40 * 1024 * 1024),
                     ..Default::default()
                 };
                 let http_api = HttpApi::new(api, Some(http_opts));

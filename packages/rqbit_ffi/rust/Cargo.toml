@@ -20,6 +20,10 @@ tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"
 tokio-util = "0.7"
 anyhow = "1"
 
+[dev-dependencies]
+fs2 = "0.4"
+tempfile = "3"
+
 [profile.release]
 # Optimized but with reasonable build times (LTO + single codegen-unit are
 # dropped: they roughly triple compile time for marginal size/perf gains on a
@@ -27,8 +31,8 @@ anyhow = "1"
 opt-level = 2
 strip = true
 
-# librqbit-dualstack-sockets 0.7.0 picks socket2's Linux-only bind_device()
-# for every non-macOS Unix, which doesn't compile for iOS. The vendored copy
-# uses the by-index variant on all Apple targets (only bind_device.rs differs).
 [patch.crates-io]
+# The local librqbit adds rolling storage and piece eviction for playback.
+librqbit = { path = "vendor/librqbit" }
+# Use socket2's by-index bind on Apple targets, including iOS.
 librqbit-dualstack-sockets = { path = "vendor/librqbit-dualstack-sockets" }

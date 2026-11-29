@@ -29,7 +29,53 @@ class RqbitClient {
     bool? isUrl,
     List<int>? onlyFiles,
     bool listOnly = false,
+    bool rollingCache = false,
     String? outputFolder,
+    Duration? timeout,
+  }) => _addTorrent(
+    magnetOrUrl,
+    overwrite: overwrite,
+    isUrl: isUrl,
+    onlyFiles: onlyFiles,
+    listOnly: listOnly,
+    rollingCache: rollingCache,
+    outputFolder: outputFolder,
+    timeout: timeout,
+  );
+
+  Future<AddTorrentResponse> addResolvedTorrent(
+    AddTorrentResponse metadata, {
+    required int fileIndex,
+    int? playbackCacheBytes,
+    bool rollingCache = false,
+  }) async {
+    final encoded = metadata.torrentBase64;
+    if (encoded == null) {
+      throw StateError('The torrent engine did not return resolved metadata.');
+    }
+    return _addTorrent(
+      base64Decode(encoded),
+      isUrl: false,
+      onlyFiles: [fileIndex],
+      initialPeers: metadata.seenPeers,
+      playback: true,
+      playbackCacheBytes: playbackCacheBytes,
+      rollingCache: rollingCache,
+    );
+  }
+
+  Future<AddTorrentResponse> _addTorrent(
+    Object source, {
+    bool overwrite = true,
+    bool? isUrl,
+    List<int>? onlyFiles,
+    List<String> initialPeers = const [],
+    bool listOnly = false,
+    bool rollingCache = false,
+    bool playback = false,
+    int? playbackCacheBytes,
+    String? outputFolder,
+    Duration? timeout,
   }) async {
     final query = <String, String>{'overwrite': '$overwrite'};
     if (isUrl != null) query['is_url'] = '$isUrl';
@@ -37,18 +83,45 @@ class RqbitClient {
       query['only_files'] = onlyFiles.join(',');
     }
     if (listOnly) query['list_only'] = 'true';
+    if (initialPeers.isNotEmpty) {
+      query['initial_peers'] = initialPeers.take(64).join(',');
+    }
+    if (rollingCache) query['rolling_cache'] = 'true';
+    if (playback) query['playback'] = 'true';
+    if (playbackCacheBytes != null) {
+      query['playback_cache_bytes'] = '$playbackCacheBytes';
+    }
+    if (timeout != null) query['timeout_ms'] = '${timeout.inMilliseconds}';
     if (outputFolder != null && outputFolder.isNotEmpty) {
       query['output_folder'] = outputFolder;
     }
 
     final resp = await _http.post(
       _u('/torrents', query),
-      body: magnetOrUrl,
-      headers: {'content-type': 'text/plain'},
+      body: source,
+      headers: {'content-type': source is String ? 'text/plain' : 'application/x-bittorrent'},
     );
     _ensureOk(resp, 'addTorrent');
     return AddTorrentResponse.fromJson(
         jsonDecode(resp.body) as Map<String, dynamic>);
+  }
+
+  /// Reads a short prefix so playback can start from already cached data.
+  Future<void> warmStream(int torrentId, int fileIndex, int fileLength) async {
+    if (fileLength <= 0) return;
+    const prefixBytes = 4 * 1024 * 1024;
+    final lastByte = (fileLength < prefixBytes ? fileLength : prefixBytes) - 1;
+    final client = http.Client();
+    try {
+      final request = http.Request('GET', Uri.parse(streamUrl(torrentId, fileIndex)))
+        ..headers['range'] = 'bytes=0-$lastByte';
+      await (() async {
+        final response = await client.send(request);
+        if (response.statusCode == 206) await response.stream.drain<void>();
+      })().timeout(const Duration(seconds: 15));
+    } finally {
+      client.close();
+    }
   }
 
   /// Lists all torrents currently in the session.

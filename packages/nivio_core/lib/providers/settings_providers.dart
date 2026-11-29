@@ -1014,6 +1014,54 @@ class TorrentPersistFilesNotifier extends StateNotifier<bool> {
   }
 }
 
+typedef TorrentCacheSettings = ({bool alwaysRolling, int limitMiB});
+
+final torrentCacheSettingsProvider =
+    StateNotifierProvider<TorrentCacheSettingsNotifier, TorrentCacheSettings>(
+  (ref) => TorrentCacheSettingsNotifier(),
+);
+
+class TorrentCacheSettingsNotifier extends StateNotifier<TorrentCacheSettings> {
+  TorrentCacheSettingsNotifier() : super(read(_startupPrefs)) {
+    if (_startupPrefs == null) _load();
+  }
+
+  static const minMiB = 128;
+  static const maxMiB = 16384;
+  static const _defaultMiB = 512;
+  static const _modeKey = 'torrent_cache_always_rolling';
+  static const _limitKey = 'torrent_cache_limit_mib';
+
+  static bool validLimit(int? value) =>
+      value != null && value >= minMiB && value <= maxMiB;
+
+  static TorrentCacheSettings read(SharedPreferences? prefs) {
+    final limit = prefs?.getInt(_limitKey);
+    return (
+      alwaysRolling: prefs?.getBool(_modeKey) ?? false,
+      limitMiB: validLimit(limit) ? limit! : _defaultMiB,
+    );
+  }
+
+  Future<void> _load() async {
+    final prefs = await SharedPreferences.getInstance();
+    if (mounted) state = read(prefs);
+  }
+
+  Future<void> setAlwaysRolling(bool enabled) async {
+    state = (alwaysRolling: enabled, limitMiB: state.limitMiB);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_modeKey, enabled);
+  }
+
+  Future<void> setLimitMiB(int limit) async {
+    if (!validLimit(limit)) return;
+    state = (alwaysRolling: state.alwaysRolling, limitMiB: limit);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setInt(_limitKey, limit);
+  }
+}
+
 // Torrent Source Toggles (Nyaa for anime; Torrentio for movies/shows)
 final torrentNyaaEnabledProvider =
     StateNotifierProvider<TorrentNyaaEnabledNotifier, bool>((ref) {

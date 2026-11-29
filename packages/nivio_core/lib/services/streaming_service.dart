@@ -298,6 +298,8 @@ class StreamingService {
         media: media,
         maxFileBytes: settings.maxFileBytes,
       );
+    } on TorrentStorageException {
+      rethrow;
     } catch (error) {
       appDebugLog('Torrent autoplay failed, opening the picker: $error');
       return null;
@@ -669,6 +671,9 @@ class StreamingService {
         ).timeout(const Duration(seconds: 6), onTimeout: () => null);
       }
 
+      return null;
+    } on TorrentStorageException {
+      if (context != null) rethrow;
       return null;
     } catch (e) {
       appDebugLog('Error in fetchStreamUrl: $e');

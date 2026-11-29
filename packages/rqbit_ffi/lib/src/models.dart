@@ -62,14 +62,23 @@ class TorrentDetails {
 }
 
 class AddTorrentResponse {
-  AddTorrentResponse({required this.id, required this.details});
+  AddTorrentResponse({
+    required this.id,
+    required this.details,
+    this.torrentBase64,
+    this.seenPeers = const [],
+  });
 
   final int? id;
   final TorrentDetails details;
+  final String? torrentBase64;
+  final List<String> seenPeers;
 
   factory AddTorrentResponse.fromJson(Map<String, dynamic> j) {
     return AddTorrentResponse(
       id: j['id'] as int?,
+      torrentBase64: j['torrent_base64'] as String?,
+      seenPeers: (j['seen_peers'] as List?)?.cast<String>() ?? const [],
       details:
           TorrentDetails.fromJson((j['details'] ?? j) as Map<String, dynamic>),
     );

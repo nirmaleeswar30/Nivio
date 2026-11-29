@@ -2538,6 +2538,13 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
         return;
       }
       if (!mounted) return;
+      if (e is TorrentStorageException) {
+        setState(() {
+          _error = TorrentStorageException.message;
+          _isLoading = false;
+        });
+        return;
+      }
       if (manualChoice != null) {
         _streamDiscovery?.markFailed(
           manualChoice,
@@ -6247,7 +6254,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
             content: Text(
               error is TorrentFileSizeException
                   ? error.message
-                  : 'Could not switch source.',
+                  : error is TorrentStorageException
+                      ? TorrentStorageException.message
+                      : 'Could not switch source.',
             ),
           ),
         );
